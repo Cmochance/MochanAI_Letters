@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { eq, desc, and, sql, inArray, isNull, lt } from "drizzle-orm";
 import { db } from "./index.js";
 import {
@@ -17,6 +18,7 @@ import {
   paperNotes,
   paperNoteEmbeddings,
   paperKbSyncItems,
+  paperKbSyncLocks,
   paperDataType,
   paperKbEntityType,
   paperKbLang,
@@ -40,6 +42,41 @@ import {
   noteCategory,
   paperNoteCategory,
 } from "./schema.js";
+
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type DbExecutor = typeof db | DbTransaction;
+
+const MAX_UNIQUE_RETRY_ATTEMPTS = 3;
+const PAPER_KB_LOCK_LEASE_SECONDS = 600;
+
+function isPgUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const directCode = (error as { code?: unknown }).code;
+  if (directCode === "23505") return true;
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && typeof cause === "object") {
+    return (cause as { code?: unknown }).code === "23505";
+  }
+  return false;
+}
+
+async function withUniqueViolationRetry<T>(
+  operation: () => Promise<T>,
+  maxAttempts: number = MAX_UNIQUE_RETRY_ATTEMPTS
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!isPgUniqueViolation(error) || attempt === maxAttempts) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
 
 export type WorkspaceTypeValue = (typeof workspaceType.enumValues)[number];
 export type ExpandJobStatusValue = (typeof expandJobStatus.enumValues)[number];
@@ -116,14 +153,17 @@ export async function deleteNovel(novelId: number) {
   await db.delete(novels).where(eq(novels.id, novelId));
 }
 
-export async function updateNovelWordCount(novelId: number) {
-  const result = await db
+export async function updateNovelWordCount(
+  novelId: number,
+  executor: DbExecutor = db
+) {
+  const result = await executor
     .select({ total: sql<number>`COALESCE(SUM(${chapters.wordCount}), 0)` })
     .from(chapters)
     .where(eq(chapters.novelId, novelId));
 
   const totalWords = Number(result[0]?.total) || 0;
-  await db
+  await executor
     .update(novels)
     .set({ totalWords, updatedAt: new Date() })
     .where(eq(novels.id, novelId));
@@ -169,44 +209,76 @@ export async function createChapter(data: Omit<InsertChapter, "id">) {
 }
 
 export async function createChapterAtPosition(data: Omit<InsertChapter, "id">) {
-  const countResult = await db
-    .select({ count: sql<number>`COUNT(*)` })
-    .from(chapters)
-    .where(eq(chapters.novelId, data.novelId));
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ id: novels.id })
+      .from(novels)
+      .where(eq(novels.id, data.novelId))
+      .for("update");
 
-  const chapterCount = Number(countResult[0]?.count) || 0;
-  const normalizedChapterNumber = Math.max(
-    1,
-    Math.min(data.chapterNumber, chapterCount + 1)
-  );
+    const statsResult = await tx
+      .select({
+        count: sql<number>`COUNT(*)`,
+        maxChapterNumber: sql<number>`COALESCE(MAX(${chapters.chapterNumber}), 0)`,
+      })
+      .from(chapters)
+      .where(eq(chapters.novelId, data.novelId));
 
-  await db
-    .update(chapters)
-    .set({
-      chapterNumber: sql`${chapters.chapterNumber} + 1`,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(chapters.novelId, data.novelId),
-        sql`${chapters.chapterNumber} >= ${normalizedChapterNumber}`
-      )
+    const chapterCount = Number(statsResult[0]?.count) || 0;
+    const maxChapterNumber = Number(statsResult[0]?.maxChapterNumber) || 0;
+    const normalizedChapterNumber = Math.max(
+      1,
+      Math.min(data.chapterNumber, chapterCount + 1)
     );
 
-  const result = await db
-    .insert(chapters)
-    .values({
-      ...data,
+    // Shift existing chapters in two disjoint passes so row triggers updating
+    // blog_public_posts.slug never collide with an adjacent chapter's slug mid-UPDATE.
+    if (normalizedChapterNumber <= maxChapterNumber) {
+      const shiftOffset = Math.max(1_000_000, maxChapterNumber + 1);
+      const shiftNow = new Date();
+
+      await tx
+        .update(chapters)
+        .set({
+          chapterNumber: sql`${chapters.chapterNumber} + ${shiftOffset}::integer`,
+          updatedAt: shiftNow,
+        })
+        .where(
+          and(
+            eq(chapters.novelId, data.novelId),
+            sql`${chapters.chapterNumber} >= ${normalizedChapterNumber}`
+          )
+        );
+
+      await tx
+        .update(chapters)
+        .set({
+          chapterNumber: sql`${chapters.chapterNumber} - ${shiftOffset - 1}::integer`,
+          updatedAt: shiftNow,
+        })
+        .where(
+          and(
+            eq(chapters.novelId, data.novelId),
+            sql`${chapters.chapterNumber} >= ${normalizedChapterNumber + shiftOffset}`
+          )
+        );
+    }
+
+    const result = await tx
+      .insert(chapters)
+      .values({
+        ...data,
+        chapterNumber: normalizedChapterNumber,
+      })
+      .returning({ id: chapters.id });
+
+    await updateNovelWordCount(data.novelId, tx);
+
+    return {
+      id: result[0].id,
       chapterNumber: normalizedChapterNumber,
-    })
-    .returning({ id: chapters.id });
-
-  await updateNovelWordCount(data.novelId);
-
-  return {
-    id: result[0].id,
-    chapterNumber: normalizedChapterNumber,
-  };
+    };
+  });
 }
 
 export async function updateChapter(
@@ -275,6 +347,26 @@ export async function createChapterEmbeddingsBatch(
     .values(data)
     .returning({ id: chapterEmbeddings.id });
   return result.map((r) => r.id);
+}
+
+export async function replaceChapterEmbeddings(
+  chapterId: number,
+  data: Array<Omit<InsertChapterEmbedding, "id">>
+) {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(710001, ${chapterId}::integer)`
+    );
+    await tx
+      .delete(chapterEmbeddings)
+      .where(eq(chapterEmbeddings.chapterId, chapterId));
+    if (data.length === 0) return [];
+    const result = await tx
+      .insert(chapterEmbeddings)
+      .values(data)
+      .returning({ id: chapterEmbeddings.id });
+    return result.map((r) => r.id);
+  });
 }
 
 export async function searchSimilarChunks(
@@ -464,6 +556,24 @@ export async function createNoteEmbeddingsBatch(
     .values(data)
     .returning({ id: noteEmbeddings.id });
   return result.map((r) => r.id);
+}
+
+export async function replaceNoteEmbeddings(
+  noteId: number,
+  data: Array<Omit<InsertNoteEmbedding, "id">>
+) {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(710002, ${noteId}::integer)`
+    );
+    await tx.delete(noteEmbeddings).where(eq(noteEmbeddings.noteId, noteId));
+    if (data.length === 0) return [];
+    const result = await tx
+      .insert(noteEmbeddings)
+      .values(data)
+      .returning({ id: noteEmbeddings.id });
+    return result.map((r) => r.id);
+  });
 }
 
 export async function getNovelNoteEmbeddingCount(
@@ -665,7 +775,8 @@ export async function getRecentNovelPlanSummaries(
   );
 }
 
-export async function getOrCreatePlanDocument(
+async function findPlanDocumentForUpdateInTx(
+  tx: DbTransaction,
   userId: number,
   workspace: WorkspaceTypeValue,
   workspaceId: number,
@@ -673,74 +784,171 @@ export async function getOrCreatePlanDocument(
   chapterId?: number
 ) {
   if (workspace === "novel" && chapterId) {
-    const existingByChapter = await getPlanDocumentByChapter(
-      userId,
-      workspaceId,
-      chapterId
-    );
-    if (existingByChapter) {
-      return existingByChapter;
+    const byChapter = await tx
+      .select()
+      .from(aiPlanDocuments)
+      .where(
+        and(
+          eq(aiPlanDocuments.userId, userId),
+          eq(aiPlanDocuments.workspaceType, "novel"),
+          eq(aiPlanDocuments.workspaceId, workspaceId),
+          eq(aiPlanDocuments.chapterId, chapterId)
+        )
+      )
+      .for("update")
+      .limit(1);
+    if (byChapter[0]) {
+      return byChapter[0];
     }
   }
 
-  const existing = await getPlanDocumentByScope(
+  const byScope = await tx
+    .select()
+    .from(aiPlanDocuments)
+    .where(
+      and(
+        eq(aiPlanDocuments.userId, userId),
+        eq(aiPlanDocuments.workspaceType, workspace),
+        eq(aiPlanDocuments.workspaceId, workspaceId),
+        eq(aiPlanDocuments.sectionNumber, sectionNumber)
+      )
+    )
+    .for("update")
+    .limit(1);
+
+  const existing = byScope[0] || null;
+  if (!existing) return null;
+
+  if (
+    workspace === "novel" &&
+    chapterId &&
+    existing.chapterId !== chapterId
+  ) {
+    const updated = await tx
+      .update(aiPlanDocuments)
+      .set({
+        chapterId,
+        updatedAt: new Date(),
+      })
+      .where(eq(aiPlanDocuments.id, existing.id))
+      .returning();
+    return updated[0] ?? { ...existing, chapterId };
+  }
+
+  return existing;
+}
+
+async function getOrCreatePlanDocumentInTx(
+  tx: DbTransaction,
+  userId: number,
+  workspace: WorkspaceTypeValue,
+  workspaceId: number,
+  sectionNumber: number,
+  chapterId?: number
+) {
+  const existing = await findPlanDocumentForUpdateInTx(
+    tx,
     userId,
     workspace,
     workspaceId,
-    sectionNumber
+    sectionNumber,
+    chapterId
   );
-
   if (existing) {
-    if (
-      workspace === "novel" &&
-      chapterId &&
-      existing.chapterId !== chapterId
-    ) {
-      await db
-        .update(aiPlanDocuments)
-        .set({
-          chapterId,
-          updatedAt: new Date(),
-        })
-        .where(eq(aiPlanDocuments.id, existing.id));
-      return {
-        ...existing,
-        chapterId,
-      };
-    }
     return existing;
   }
-  try {
-    const inserted = await db
-      .insert(aiPlanDocuments)
-      .values({
-        userId,
-        workspaceType: workspace,
-        workspaceId,
-        chapterId,
-        sectionNumber,
-      })
-      .returning();
 
-    return inserted[0];
-  } catch (error) {
-    const retry = await getPlanDocumentByScope(
+  const inserted = await tx
+    .insert(aiPlanDocuments)
+    .values({
       userId,
-      workspace,
+      workspaceType: workspace,
       workspaceId,
-      sectionNumber
-    );
-    if (!retry && workspace === "novel" && chapterId) {
-      const retryByChapter = await getPlanDocumentByChapter(
-        userId,
-        workspaceId,
-        chapterId
-      );
-      if (retryByChapter) return retryByChapter;
-    }
-    if (retry) return retry;
-    throw error;
+      chapterId,
+      sectionNumber,
+    })
+    .onConflictDoNothing()
+    .returning();
+
+  if (inserted[0]) {
+    return inserted[0];
   }
+
+  const afterConflict = await findPlanDocumentForUpdateInTx(
+    tx,
+    userId,
+    workspace,
+    workspaceId,
+    sectionNumber,
+    chapterId
+  );
+  if (afterConflict) {
+    return afterConflict;
+  }
+
+  throw Object.assign(new Error("Concurrent plan document conflict"), {
+    code: "23505",
+  });
+}
+
+async function insertNextPlanVersionInTx(
+  tx: DbTransaction,
+  documentId: number,
+  outline: {
+    theme: string;
+    framework: string;
+    conflicts: string;
+    interactions: string;
+  }
+) {
+  const latest = await tx
+    .select({ version: aiPlanVersions.version })
+    .from(aiPlanVersions)
+    .where(eq(aiPlanVersions.documentId, documentId))
+    .orderBy(desc(aiPlanVersions.version))
+    .limit(1);
+
+  const nextVersion = (latest[0]?.version || 0) + 1;
+
+  const inserted = await tx
+    .insert(aiPlanVersions)
+    .values({
+      documentId,
+      version: nextVersion,
+      theme: outline.theme,
+      framework: outline.framework,
+      conflicts: outline.conflicts,
+      interactions: outline.interactions,
+    })
+    .returning();
+
+  await tx
+    .update(aiPlanDocuments)
+    .set({ updatedAt: new Date() })
+    .where(eq(aiPlanDocuments.id, documentId));
+
+  return inserted[0];
+}
+
+export async function getOrCreatePlanDocument(
+  userId: number,
+  workspace: WorkspaceTypeValue,
+  workspaceId: number,
+  sectionNumber: number,
+  chapterId?: number
+) {
+  return withUniqueViolationRetry(() =>
+    db.transaction((tx) =>
+      getOrCreatePlanDocumentInTx(
+        tx,
+        userId,
+        workspace,
+        workspaceId,
+        sectionNumber,
+        chapterId
+      )
+    )
+  );
 }
 
 export async function getLatestPlanVersion(documentId: number) {
@@ -767,38 +975,25 @@ export async function createPlanVersion(
   },
   chapterId?: number
 ) {
-  const document = await getOrCreatePlanDocument(
-    userId,
-    workspace,
-    workspaceId,
-    sectionNumber,
-    chapterId
-  );
+  return withUniqueViolationRetry(() =>
+    db.transaction(async (tx) => {
+      const document = await getOrCreatePlanDocumentInTx(
+        tx,
+        userId,
+        workspace,
+        workspaceId,
+        sectionNumber,
+        chapterId
+      );
 
-  const latest = await getLatestPlanVersion(document.id);
-  const nextVersion = (latest?.version || 0) + 1;
+      const version = await insertNextPlanVersionInTx(tx, document.id, outline);
 
-  const inserted = await db
-    .insert(aiPlanVersions)
-    .values({
-      documentId: document.id,
-      version: nextVersion,
-      theme: outline.theme,
-      framework: outline.framework,
-      conflicts: outline.conflicts,
-      interactions: outline.interactions,
+      return {
+        document,
+        version,
+      };
     })
-    .returning();
-
-  await db
-    .update(aiPlanDocuments)
-    .set({ updatedAt: new Date() })
-    .where(eq(aiPlanDocuments.id, document.id));
-
-  return {
-    document,
-    version: inserted[0],
-  };
+  );
 }
 
 export async function createPlanVersionForDocument(
@@ -810,27 +1005,17 @@ export async function createPlanVersionForDocument(
     interactions: string;
   }
 ) {
-  const latest = await getLatestPlanVersion(documentId);
-  const nextVersion = (latest?.version || 0) + 1;
+  return withUniqueViolationRetry(() =>
+    db.transaction(async (tx) => {
+      await tx
+        .select({ id: aiPlanDocuments.id })
+        .from(aiPlanDocuments)
+        .where(eq(aiPlanDocuments.id, documentId))
+        .for("update");
 
-  const inserted = await db
-    .insert(aiPlanVersions)
-    .values({
-      documentId,
-      version: nextVersion,
-      theme: outline.theme,
-      framework: outline.framework,
-      conflicts: outline.conflicts,
-      interactions: outline.interactions,
+      return insertNextPlanVersionInTx(tx, documentId, outline);
     })
-    .returning();
-
-  await db
-    .update(aiPlanDocuments)
-    .set({ updatedAt: new Date() })
-    .where(eq(aiPlanDocuments.id, documentId));
-
-  return inserted[0];
+  );
 }
 
 export async function getLatestPlanByScope(
@@ -1137,6 +1322,28 @@ export async function createPaperSectionEmbeddingsBatch(
   return result.map((r) => r.id);
 }
 
+export async function replacePaperSectionEmbeddings(
+  sectionId: number,
+  data: Array<Omit<InsertPaperSectionEmbedding, "id">>
+) {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(710003, ${sectionId}::integer)`
+    );
+    await tx
+      .delete(paperSectionEmbeddings)
+      .where(eq(paperSectionEmbeddings.sectionId, sectionId));
+    if (data.length === 0) return [];
+
+    const result = await tx
+      .insert(paperSectionEmbeddings)
+      .values(data)
+      .returning({ id: paperSectionEmbeddings.id });
+
+    return result.map((r) => r.id);
+  });
+}
+
 export async function getPaperSectionEmbeddingCount(
   paperId: number
 ): Promise<number> {
@@ -1269,6 +1476,28 @@ export async function createPaperNoteEmbeddingsBatch(
     .returning({ id: paperNoteEmbeddings.id });
 
   return result.map((r) => r.id);
+}
+
+export async function replacePaperNoteEmbeddings(
+  noteId: number,
+  data: Array<Omit<InsertPaperNoteEmbedding, "id">>
+) {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(710004, ${noteId}::integer)`
+    );
+    await tx
+      .delete(paperNoteEmbeddings)
+      .where(eq(paperNoteEmbeddings.noteId, noteId));
+    if (data.length === 0) return [];
+
+    const result = await tx
+      .insert(paperNoteEmbeddings)
+      .values(data)
+      .returning({ id: paperNoteEmbeddings.id });
+
+    return result.map((r) => r.id);
+  });
 }
 
 export async function getPaperNoteEmbeddingCount(
@@ -1533,16 +1762,117 @@ export async function getPaperKbSyncStatusSummary(paperId: number) {
   return { state, summary };
 }
 
-export async function tryAcquirePaperKbLock(paperId: number): Promise<boolean> {
-  const lockKey = 700_000_000 + paperId;
-  const rows = await db.execute(sql`SELECT pg_try_advisory_lock(${lockKey}) AS locked`);
-  const first = rows[0] as { locked?: unknown } | undefined;
-  return Boolean(first?.locked);
+let ensurePaperKbSyncLocksPromise: Promise<void> | null = null;
+
+async function ensurePaperKbSyncLocksTable(): Promise<void> {
+  if (!ensurePaperKbSyncLocksPromise) {
+    ensurePaperKbSyncLocksPromise = (async () => {
+      const check = await db.execute(
+        sql`SELECT to_regclass('paper_kb_sync_locks') AS table_name`
+      );
+      const first = check[0] as { table_name?: unknown } | undefined;
+      if (first?.table_name) {
+        return;
+      }
+
+      try {
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS paper_kb_sync_locks (
+            paper_id INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+            lock_token VARCHAR(64) NOT NULL,
+            locked_until TIMESTAMP NOT NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+          )
+        `);
+      } catch (error) {
+        if (!isPgUniqueViolation(error)) {
+          throw error;
+        }
+      }
+    })().catch((error) => {
+      ensurePaperKbSyncLocksPromise = null;
+      throw error;
+    });
+  }
+  await ensurePaperKbSyncLocksPromise;
 }
 
-export async function releasePaperKbLock(paperId: number): Promise<void> {
-  const lockKey = 700_000_000 + paperId;
-  await db.execute(sql`SELECT pg_advisory_unlock(${lockKey})`);
+export async function tryAcquirePaperKbLock(
+  paperId: number,
+  leaseSeconds: number = PAPER_KB_LOCK_LEASE_SECONDS
+): Promise<string | null> {
+  await ensurePaperKbSyncLocksTable();
+  const safeLeaseSeconds = Math.max(1, Math.floor(leaseSeconds));
+  const lockToken = randomUUID();
+
+  const rows = await db
+    .insert(paperKbSyncLocks)
+    .values({
+      paperId,
+      lockToken,
+      lockedUntil: sql`NOW() + (${safeLeaseSeconds}::integer * INTERVAL '1 second')`,
+      updatedAt: sql`NOW()`,
+    })
+    .onConflictDoUpdate({
+      target: paperKbSyncLocks.paperId,
+      set: {
+        lockToken,
+        lockedUntil: sql`NOW() + (${safeLeaseSeconds}::integer * INTERVAL '1 second')`,
+        updatedAt: sql`NOW()`,
+      },
+      setWhere: sql`${paperKbSyncLocks.lockedUntil} <= NOW()`,
+    })
+    .returning({ lockToken: paperKbSyncLocks.lockToken });
+
+  return rows[0]?.lockToken ?? null;
+}
+
+export async function renewPaperKbLock(
+  paperId: number,
+  lockToken: string,
+  leaseSeconds: number = PAPER_KB_LOCK_LEASE_SECONDS
+): Promise<boolean> {
+  await ensurePaperKbSyncLocksTable();
+  const safeLeaseSeconds = Math.max(1, Math.floor(leaseSeconds));
+
+  const rows = await db
+    .update(paperKbSyncLocks)
+    .set({
+      lockedUntil: sql`NOW() + (${safeLeaseSeconds}::integer * INTERVAL '1 second')`,
+      updatedAt: sql`NOW()`,
+    })
+    .where(
+      and(
+        eq(paperKbSyncLocks.paperId, paperId),
+        eq(paperKbSyncLocks.lockToken, lockToken)
+      )
+    )
+    .returning({ paperId: paperKbSyncLocks.paperId });
+
+  return rows.length > 0;
+}
+
+export async function releasePaperKbLock(
+  paperId: number,
+  lockToken?: string
+): Promise<void> {
+  await ensurePaperKbSyncLocksTable();
+
+  if (lockToken) {
+    await db
+      .delete(paperKbSyncLocks)
+      .where(
+        and(
+          eq(paperKbSyncLocks.paperId, paperId),
+          eq(paperKbSyncLocks.lockToken, lockToken)
+        )
+      );
+    return;
+  }
+
+  await db
+    .delete(paperKbSyncLocks)
+    .where(eq(paperKbSyncLocks.paperId, paperId));
 }
 
 // ============ Utility ============

@@ -9,6 +9,9 @@ on:
       - "mobile/mocletters-android/**"
       - ".github/workflows/build-mocletters-apk.yml"
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -36,26 +39,69 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Generate signing keystore
+      - name: Prepare signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
-          keytool -genkeypair \
-            -alias mocletters \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Mocletters,O=Mochan,C=CN" \
-            -storetype JKS \
-            -keystore "$RUNNER_TEMP/mocletters-release.jks" \
-            -storepass "mocletters123" \
-            -keypass "mocletters123"
+          set -euo pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/mocletters-release.jks"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          elif [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Incomplete Android signing secrets. Configure all four: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD."
+            exit 1
+          else
+            if [ "$GITHUB_EVENT_NAME" = "release" ] || [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::Android signing secrets are required for release/tag builds."
+              exit 1
+            fi
+
+            echo "::warning::Android signing secrets are not configured. Generating an ephemeral keystore for this non-release build; resulting APK cannot upgrade installations signed with a persistent release key."
+            EPHEMERAL_PASSWORD="$(openssl rand -hex 16)"
+            echo "::add-mask::$EPHEMERAL_PASSWORD"
+            KEYSTORE_PASSWORD="$EPHEMERAL_PASSWORD"
+            KEY_ALIAS="mocletters-ephemeral"
+            KEY_PASSWORD="$EPHEMERAL_PASSWORD"
+
+            keytool -genkeypair \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=Mocletters Ephemeral,O=Mochan,C=CN" \
+              -storetype JKS \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD"
+            chmod 600 "$KEYSTORE_PATH"
+          fi
+
+          EOF_DELIM="EOF_$(openssl rand -hex 8)"
+          {
+            echo "ORG_GRADLE_PROJECT_MOC_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ORG_GRADLE_PROJECT_MOC_KEY_ALIAS=$KEY_ALIAS"
+            echo "ORG_GRADLE_PROJECT_MOC_KEYSTORE_PASSWORD<<$EOF_DELIM"
+            printf '%s\n' "$KEYSTORE_PASSWORD"
+            echo "$EOF_DELIM"
+            echo "ORG_GRADLE_PROJECT_MOC_KEY_PASSWORD<<$EOF_DELIM"
+            printf '%s\n' "$KEY_PASSWORD"
+            echo "$EOF_DELIM"
+          } >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         run: |
+          # Gradle reads ORG_GRADLE_PROJECT_MOC_* env vars via project.findProperty(...)
           gradle -p mobile/mocletters-android :app:assembleRelease \
-            -PMOC_KEYSTORE_PATH="$RUNNER_TEMP/mocletters-release.jks" \
-            -PMOC_KEYSTORE_PASSWORD="mocletters123" \
-            -PMOC_KEY_ALIAS="mocletters" \
-            -PMOC_KEY_PASSWORD="mocletters123" \
             --no-daemon --stacktrace
 
       - name: Prepare APK artifact

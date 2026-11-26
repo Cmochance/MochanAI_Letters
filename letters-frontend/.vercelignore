@@ -1,4 +1,2 @@
-# Exclude Next.js proxy file to avoid conflict with middleware.
-src/proxy.ts
-src/proxy.js
-src/proxy.mjs
+# Exclude backup folder (Next.js 16 uses src/proxy.ts as the active request proxy)
+.backup/

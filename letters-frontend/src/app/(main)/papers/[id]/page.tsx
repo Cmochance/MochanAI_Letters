@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
-import { formatRelativeTime } from "@/lib/utils";
+import { formatRelativeTime, getSafeHttpUrl } from "@/lib/utils";
 import {
   ArrowLeft,
   FileText,
@@ -130,13 +130,19 @@ export default function PaperDetailPage() {
         filename: selectedFile.name,
       });
 
-      await fetch(uploadUrl, {
+      const uploadRes = await fetch(uploadUrl, {
         method: "PUT",
         headers: {
           "Content-Type": contentType,
         },
         body: selectedFile,
       });
+
+      if (!uploadRes.ok) {
+        throw new Error(
+          `图片上传失败（HTTP ${uploadRes.status}${uploadRes.statusText ? ` ${uploadRes.statusText}` : ""}）`
+        );
+      }
 
       const figureRef = {
         key,
@@ -372,37 +378,45 @@ export default function PaperDetailPage() {
                         查看知识库来源
                       </summary>
                       <div className="mt-3 space-y-3 max-h-56 overflow-y-auto pr-1">
-                        {analysisResult.sources.slice(0, 12).map((source, index) => (
-                          <div
-                            key={`${source.provider}-${index}`}
-                            className="rounded-lg border border-border p-3"
-                          >
-                            <div className="text-xs text-muted mb-1">
-                              {source.provider === "vertex" ? "Vertex" : "pgvector"}
-                              {typeof source.score === "number"
-                                ? ` · score=${source.score.toFixed(3)}`
-                                : ""}
-                            </div>
-                            {source.title && (
-                              <div className="text-sm font-medium text-foreground mb-1">
-                                {source.title}
+                        {analysisResult.sources.slice(0, 12).map((source, index) => {
+                          const safeUri = getSafeHttpUrl(source.uri);
+                          return (
+                            <div
+                              key={`${source.provider}-${index}`}
+                              className="rounded-lg border border-border p-3"
+                            >
+                              <div className="text-xs text-muted mb-1">
+                                {source.provider === "vertex" ? "Vertex" : "pgvector"}
+                                {typeof source.score === "number"
+                                  ? ` · score=${source.score.toFixed(3)}`
+                                  : ""}
                               </div>
-                            )}
-                            {source.uri && (
-                              <a
-                                href={source.uri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-xs text-primary hover:underline break-all"
-                              >
-                                {source.uri}
-                              </a>
-                            )}
-                            <div className="text-sm text-foreground whitespace-pre-wrap mt-1">
-                              {source.snippet}
+                              {source.title && (
+                                <div className="text-sm font-medium text-foreground mb-1">
+                                  {source.title}
+                                </div>
+                              )}
+                              {source.uri &&
+                                (safeUri ? (
+                                  <a
+                                    href={safeUri}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs text-primary hover:underline break-all"
+                                  >
+                                    {source.uri}
+                                  </a>
+                                ) : (
+                                  <div className="text-xs text-muted break-all">
+                                    {source.uri}
+                                  </div>
+                                ))}
+                              <div className="text-sm text-foreground whitespace-pre-wrap mt-1">
+                                {source.snippet}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </details>
                   )}

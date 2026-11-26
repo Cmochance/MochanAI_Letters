@@ -18,6 +18,7 @@ export interface VertexRetrieveResult {
 
 const DEFAULT_LOCATION = "us-central1";
 const DEFAULT_EMBEDDING_MODEL = "publishers/google/models/text-embedding-005";
+const VERTEX_REQUEST_TIMEOUT_MS = 60_000;
 
 let storageClient: Storage | null = null;
 
@@ -53,6 +54,7 @@ async function vertexFetch(path: string, init: RequestInit = {}) {
   const token = await getGoogleAccessToken();
   const response = await fetch(`${getVertexBaseUrl()}${path}`, {
     ...init,
+    signal: init.signal ?? AbortSignal.timeout(VERTEX_REQUEST_TIMEOUT_MS),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,

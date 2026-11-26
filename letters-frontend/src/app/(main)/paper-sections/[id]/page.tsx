@@ -1,12 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
 import { countWords } from "@/lib/utils";
 import { ArrowLeft, Save, Sparkles } from "lucide-react";
 import { useDebouncedCallback } from "@/hooks/use-debounce";
+
+type SectionUpdatePayload = {
+  title?: string;
+  content?: string;
+  contentEn?: string;
+};
 
 export default function PaperSectionDetailPage() {
   const params = useParams();
@@ -18,7 +24,12 @@ export default function PaperSectionDetailPage() {
   const [contentEn, setContentEn] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
+  const syncedSectionIdRef = useRef<number | null>(null);
+  const fieldRevisionsRef = useRef({ title: 0, content: 0, contentEn: 0 });
+  const savedRevisionsRef = useRef({ title: 0, content: 0, contentEn: 0 });
+  const pendingPayloadRef = useRef<SectionUpdatePayload>({});
 
+  const utils = trpc.useUtils();
   const { data: section, isLoading } = trpc.paperSections.get.useQuery(
     { id: sectionId },
     { enabled: Number.isFinite(sectionId) && sectionId > 0 }
@@ -28,55 +39,140 @@ export default function PaperSectionDetailPage() {
     onSuccess: () => {
       setLastSaved(new Date());
       setIsSaving(false);
+      utils.paperSections.get.invalidate({ id: sectionId });
+      if (section?.paperId) {
+        utils.paperSections.list.invalidate({ paperId: section.paperId });
+      } else {
+        utils.paperSections.list.invalidate();
+      }
+      utils.papers.list.invalidate();
     },
     onError: () => {
       setIsSaving(false);
     },
   });
 
+  const submitSectionUpdate = useCallback(
+    (payload: SectionUpdatePayload) => {
+      if (!section || section.id !== sectionId) return;
+      const targetSectionId = section.id;
+      const snapshot = {
+        title: payload.title !== undefined ? fieldRevisionsRef.current.title : null,
+        content: payload.content !== undefined ? fieldRevisionsRef.current.content : null,
+        contentEn:
+          payload.contentEn !== undefined ? fieldRevisionsRef.current.contentEn : null,
+      };
+      setIsSaving(true);
+      updateSection.mutate(
+        {
+          id: targetSectionId,
+          ...payload,
+        },
+        {
+          onSuccess: () => {
+            if (syncedSectionIdRef.current !== targetSectionId) return;
+            if (snapshot.title !== null) {
+              savedRevisionsRef.current.title = Math.max(
+                savedRevisionsRef.current.title,
+                snapshot.title
+              );
+            }
+            if (snapshot.content !== null) {
+              savedRevisionsRef.current.content = Math.max(
+                savedRevisionsRef.current.content,
+                snapshot.content
+              );
+            }
+            if (snapshot.contentEn !== null) {
+              savedRevisionsRef.current.contentEn = Math.max(
+                savedRevisionsRef.current.contentEn,
+                snapshot.contentEn
+              );
+            }
+          },
+        }
+      );
+    },
+    [section, sectionId, updateSection]
+  );
+
+  const flushPendingSave = useCallback(() => {
+    const payload = pendingPayloadRef.current;
+    if (Object.keys(payload).length === 0) return;
+    pendingPayloadRef.current = {};
+    submitSectionUpdate(payload);
+  }, [submitSectionUpdate]);
+
+  const debouncedSave = useDebouncedCallback(flushPendingSave, 1800);
+
+  const scheduleSectionSave = useCallback(
+    (payload: SectionUpdatePayload) => {
+      pendingPayloadRef.current = {
+        ...pendingPayloadRef.current,
+        ...payload,
+      };
+      debouncedSave();
+    },
+    [debouncedSave]
+  );
+
   useEffect(() => {
-    if (section) {
+    debouncedSave.cancel();
+    pendingPayloadRef.current = {};
+    return () => {
+      debouncedSave.cancel();
+      pendingPayloadRef.current = {};
+    };
+  }, [sectionId, debouncedSave]);
+
+  useEffect(() => {
+    if (!section) return;
+    const isSectionSwitched = syncedSectionIdRef.current !== section.id;
+    if (isSectionSwitched) {
+      debouncedSave.cancel();
+      pendingPayloadRef.current = {};
+      syncedSectionIdRef.current = section.id;
+      fieldRevisionsRef.current = { title: 0, content: 0, contentEn: 0 };
+      savedRevisionsRef.current = { title: 0, content: 0, contentEn: 0 };
       setTitle(section.title);
       setContentZh(section.content);
       setContentEn(section.contentEn || "");
+      return;
     }
-  }, [section]);
 
-  const debouncedSave = useDebouncedCallback(
-    useCallback(
-      (payload: { title?: string; content?: string; contentEn?: string }) => {
-        if (!section) return;
-        setIsSaving(true);
-        updateSection.mutate({
-          id: sectionId,
-          ...payload,
-        });
-      },
-      [section, sectionId, updateSection]
-    ),
-    1800
-  );
+    if (fieldRevisionsRef.current.title === savedRevisionsRef.current.title) {
+      setTitle(section.title);
+    }
+    if (fieldRevisionsRef.current.content === savedRevisionsRef.current.content) {
+      setContentZh(section.content);
+    }
+    if (fieldRevisionsRef.current.contentEn === savedRevisionsRef.current.contentEn) {
+      setContentEn(section.contentEn || "");
+    }
+  }, [section, debouncedSave]);
 
   const handleTitleChange = (newTitle: string) => {
+    fieldRevisionsRef.current.title += 1;
     setTitle(newTitle);
-    debouncedSave({ title: newTitle });
+    scheduleSectionSave({ title: newTitle });
   };
 
   const handleContentChange = (newContent: string) => {
     if (activeLang === "zh") {
+      fieldRevisionsRef.current.content += 1;
       setContentZh(newContent);
-      debouncedSave({ content: newContent });
+      scheduleSectionSave({ content: newContent });
       return;
     }
+    fieldRevisionsRef.current.contentEn += 1;
     setContentEn(newContent);
-    debouncedSave({ contentEn: newContent });
+    scheduleSectionSave({ contentEn: newContent });
   };
 
   const handleManualSave = () => {
-    if (!section) return;
-    setIsSaving(true);
-    updateSection.mutate({
-      id: sectionId,
+    debouncedSave.cancel();
+    pendingPayloadRef.current = {};
+    submitSectionUpdate({
       title,
       content: contentZh,
       contentEn,

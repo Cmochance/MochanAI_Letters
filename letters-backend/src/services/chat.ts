@@ -1,3 +1,5 @@
+import { assertSafePublicHttpsBaseUrl } from "./urlSecurity.js";
+
 export type ChatRole = "system" | "user" | "assistant";
 
 export interface ChatMessage {
@@ -6,7 +8,7 @@ export interface ChatMessage {
 }
 
 function normalizeOpenAICompatibleBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
   return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
 }
 
@@ -42,10 +44,13 @@ function buildChatRequestBody(options: {
   };
 }
 
+const CHAT_REQUEST_TIMEOUT_MS = 120_000;
+
 async function fetchChatCompletion(options: {
   apiKey: string;
   baseUrl: string;
   body: Record<string, unknown>;
+  isUserEndpoint?: boolean;
 }): Promise<any> {
   const response = await fetch(`${options.baseUrl}/chat/completions`, {
     method: "POST",
@@ -54,9 +59,16 @@ async function fetchChatCompletion(options: {
       Authorization: `Bearer ${options.apiKey}`,
     },
     body: JSON.stringify(options.body),
+    redirect: "error",
+    signal: AbortSignal.timeout(CHAT_REQUEST_TIMEOUT_MS),
   });
 
   if (!response.ok) {
+    if (options.isUserEndpoint) {
+      await response.body?.cancel().catch(() => {});
+      console.error("User chat completion failed", { status: response.status });
+      throw new Error(`Chat completion failed with status ${response.status}`);
+    }
     const errorText = await response.text().catch(() => "Unknown error");
     throw new Error(`Chat completion failed: ${response.status} - ${errorText}`);
   }
@@ -115,7 +127,11 @@ export async function userChatCompletion(options: {
   temperature?: number;
   maxTokens?: number;
 }): Promise<string> {
-  const baseUrl = normalizeOpenAICompatibleBaseUrl(options.baseUrl);
+  const validatedBaseUrl = await assertSafePublicHttpsBaseUrl(
+    options.baseUrl,
+    "apiBaseUrl"
+  );
+  const baseUrl = normalizeOpenAICompatibleBaseUrl(validatedBaseUrl);
   const body = buildChatRequestBody({
     model: options.model,
     messages: options.messages,
@@ -127,6 +143,7 @@ export async function userChatCompletion(options: {
     apiKey: options.apiKey,
     baseUrl,
     body,
+    isUserEndpoint: true,
   });
   const content = data?.choices?.[0]?.message?.content;
   return typeof content === "string" ? content : JSON.stringify(content);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
@@ -8,11 +8,12 @@ import { ArrowLeft, Download, FileText, FileCode, Book } from "lucide-react";
 
 type ExportFormat = "txt" | "markdown" | "epub";
 
-export default function ExportPage() {
+function ExportPageContent() {
   const searchParams = useSearchParams();
   const novelId = Number(searchParams.get("novelId"));
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>("txt");
   const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const exportTxt = trpc.export.txt.useMutation();
   const exportMarkdown = trpc.export.markdown.useMutation();
@@ -42,6 +43,7 @@ export default function ExportPage() {
   const handleExport = async () => {
     if (!novelId) return;
     setIsExporting(true);
+    setExportError(null);
 
     try {
       let result: { content: string; filename: string };
@@ -59,6 +61,9 @@ export default function ExportPage() {
       }
     } catch (error) {
       console.error("Export failed:", error);
+      setExportError(
+        error instanceof Error ? error.message : "导出失败，请稍后重试"
+      );
     } finally {
       setIsExporting(false);
     }
@@ -134,7 +139,10 @@ export default function ExportPage() {
           return (
             <button
               key={format.value}
-              onClick={() => setSelectedFormat(format.value)}
+              onClick={() => {
+                setSelectedFormat(format.value);
+                setExportError(null);
+              }}
               className={`card w-full text-left flex items-center gap-4 transition-all ${
                 selectedFormat === format.value
                   ? "border-primary bg-primary/5"
@@ -189,6 +197,28 @@ export default function ExportPage() {
         <Download className="w-4 h-4" />
         {isExporting ? "导出中..." : "开始导出"}
       </button>
+
+      {exportError && (
+        <div className="card bg-error/10 border-error/20 mt-6">
+          <p className="text-error">导出失败：{exportError}</p>
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function ExportPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="flex items-center justify-center py-20">
+            <div className="text-muted">加载中...</div>
+          </div>
+        </div>
+      }
+    >
+      <ExportPageContent />
+    </Suspense>
   );
 }

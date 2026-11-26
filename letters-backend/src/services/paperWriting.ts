@@ -86,6 +86,9 @@ export async function generatePaperWritingPart(options: {
     apiBaseUrl?: string | null;
     modelName?: string | null;
     writingStyle?: string | null;
+    embeddingApiKey?: string | null;
+    embeddingBaseUrl?: string | null;
+    embeddingModel?: string | null;
   } | null;
 }): Promise<PaperWritingDraft> {
   const paper = await db.getPaperById(options.paperId);
@@ -126,9 +129,9 @@ export async function generatePaperWritingPart(options: {
     recentCount: 2,
     ragLimit: 6,
     noteRagLimit: 6,
-    userApiKey: options.userSettings?.apiKey || undefined,
-    userBaseUrl: options.userSettings?.apiBaseUrl || undefined,
-    userModel: options.userSettings?.modelName || undefined,
+    userApiKey: options.userSettings?.embeddingApiKey || undefined,
+    userBaseUrl: options.userSettings?.embeddingBaseUrl || undefined,
+    userModel: options.userSettings?.embeddingModel || undefined,
     provider: "hybrid",
   });
 

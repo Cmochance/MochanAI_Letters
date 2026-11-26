@@ -1,20 +1,19 @@
 import { z } from "zod";
 import { router, protectedProcedure } from "../trpc.js";
-import * as db from "../db/queries.js";
 import {
   exportToTXT,
   exportToMarkdown,
   exportToEPub,
   generateExportFilename,
 } from "../services/export.js";
+import { ensureNovelOwner } from "./ownership.js";
 
 export const exportRouter = router({
   txt: protectedProcedure
     .input(z.object({ novelId: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      const novel = await ensureNovelOwner(ctx.user.id, input.novelId);
       const content = await exportToTXT(input.novelId);
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel) throw new Error("Novel not found");
 
       const filename = generateExportFilename(novel, "txt");
       return { content, filename };
@@ -22,10 +21,9 @@ export const exportRouter = router({
 
   markdown: protectedProcedure
     .input(z.object({ novelId: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      const novel = await ensureNovelOwner(ctx.user.id, input.novelId);
       const content = await exportToMarkdown(input.novelId);
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel) throw new Error("Novel not found");
 
       const timestamp = new Date().toISOString().split("T")[0];
       const sanitizedTitle = novel.title.replace(/[^\w\u4e00-\u9fa5]/g, "_");
@@ -35,10 +33,9 @@ export const exportRouter = router({
 
   epub: protectedProcedure
     .input(z.object({ novelId: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      const novel = await ensureNovelOwner(ctx.user.id, input.novelId);
       const buffer = await exportToEPub(input.novelId);
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel) throw new Error("Novel not found");
 
       const filename = `${novel.title.replace(/[^\w\u4e00-\u9fa5]/g, "_")}_${
         new Date().toISOString().split("T")[0]

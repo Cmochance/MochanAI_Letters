@@ -31,3 +31,7 @@ npm-debug.log*
 
 # Local review artifacts
 .kiro-review/
+.vercel
+.env*
+!.env.example
+!**/.env.example

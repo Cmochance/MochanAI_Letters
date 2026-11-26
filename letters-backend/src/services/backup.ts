@@ -1,6 +1,6 @@
 import * as db from "../db/queries.js";
 
-interface BackupData {
+export interface BackupData {
   novels: Array<{
     id: number;
     title: string;

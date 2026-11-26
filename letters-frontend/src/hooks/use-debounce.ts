@@ -1,10 +1,16 @@
-import { useRef, useCallback, useEffect } from "react";
+import { useRef, useMemo, useEffect } from "react";
 
-export function useDebouncedCallback<T extends (...args: Parameters<T>) => void>(
-  callback: T,
+export type DebouncedCallback<TArgs extends unknown[]> = ((
+  ...args: TArgs
+) => void) & {
+  cancel: () => void;
+};
+
+export function useDebouncedCallback<TArgs extends unknown[]>(
+  callback: (...args: TArgs) => void,
   delay: number
-): T {
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
+): DebouncedCallback<TArgs> {
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const callbackRef = useRef(callback);
 
   // Update callback ref when callback changes
@@ -15,21 +21,30 @@ export function useDebouncedCallback<T extends (...args: Parameters<T>) => void>
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      if (timeoutRef.current) {
+      if (timeoutRef.current !== null) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
     };
   }, []);
 
-  return useCallback(
-    ((...args: Parameters<T>) => {
-      if (timeoutRef.current) {
+  return useMemo(() => {
+    const cancel = () => {
+      if (timeoutRef.current !== null) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
+    };
+
+    const debounced = ((...args: TArgs) => {
+      cancel();
       timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
         callbackRef.current(...args);
       }, delay);
-    }) as T,
-    [delay]
-  );
+    }) as DebouncedCallback<TArgs>;
+
+    debounced.cancel = cancel;
+    return debounced;
+  }, [delay]);
 }

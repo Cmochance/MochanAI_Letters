@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
@@ -16,7 +16,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 
-export default function PaperAIExpandPage() {
+function PaperAIExpandPageContent() {
   const searchParams = useSearchParams();
   const paperId = Number(searchParams.get("paperId"));
   const planDocumentId = Number(searchParams.get("planDocumentId"));
@@ -29,8 +29,16 @@ export default function PaperAIExpandPage() {
   const [copied, setCopied] = useState(false);
   const [jobId, setJobId] = useState<number | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
+  const [expandError, setExpandError] = useState<string | null>(null);
   const [fallbackMode, setFallbackMode] = useState(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const hasPlanDocumentId = Number.isFinite(planDocumentId) && planDocumentId > 0;
   const hasVersion = Number.isFinite(version) && version > 0;
@@ -53,12 +61,14 @@ export default function PaperAIExpandPage() {
 
   const expandContentAsync = trpc.paperAi.expandContentAsync.useMutation({
     onSuccess: (data) => {
+      setExpandError(null);
       setExpandedContent("");
       setJobId(data.jobId);
     },
   });
   const expandContentSync = trpc.paperAi.expandContent.useMutation({
     onSuccess: (data) => {
+      setExpandError(null);
       setExpandedContent(data.content);
       setJobId(null);
     },
@@ -102,43 +112,50 @@ export default function PaperAIExpandPage() {
 
   const handleExpand = async () => {
     if (!paperId || !outline.trim()) return;
+    setExpandError(null);
+
+    const payload = {
+      paperId,
+      outline,
+      targetWords,
+      planDocumentId: hasPlanDocumentId ? planDocumentId : undefined,
+      version: hasVersion ? version : undefined,
+    };
+
     if (fallbackMode) {
-      await expandContentSync.mutateAsync({
-        paperId,
-        outline,
-        targetWords,
-        planDocumentId: hasPlanDocumentId ? planDocumentId : undefined,
-        version: hasVersion ? version : undefined,
-      });
+      try {
+        await expandContentSync.mutateAsync(payload);
+      } catch (syncError) {
+        console.error("Sync paper expand failed", syncError);
+        setExpandError(
+          syncError instanceof Error ? syncError.message : "同步扩写失败，请重试"
+        );
+      }
       return;
     }
 
     try {
-      const data = await expandContentAsync.mutateAsync({
-        paperId,
-        outline,
-        targetWords,
-        planDocumentId: hasPlanDocumentId ? planDocumentId : undefined,
-        version: hasVersion ? version : undefined,
-      });
+      const data = await expandContentAsync.mutateAsync(payload);
       setSelectedJobId(data.jobId);
     } catch (error) {
       console.error("Async paper expand failed, fallback to sync expand", error);
       setFallbackMode(true);
-      await expandContentSync.mutateAsync({
-        paperId,
-        outline,
-        targetWords,
-        planDocumentId: hasPlanDocumentId ? planDocumentId : undefined,
-        version: hasVersion ? version : undefined,
-      });
+      try {
+        await expandContentSync.mutateAsync(payload);
+      } catch (syncError) {
+        console.error("Sync fallback paper expand failed", syncError);
+        setExpandError(
+          syncError instanceof Error ? syncError.message : "同步扩写失败，请重试"
+        );
+      }
     }
   };
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(expandedContent);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleScrollDown = () => {
@@ -249,6 +266,12 @@ export default function PaperAIExpandPage() {
           <p className="text-foreground text-sm">
             异步任务接口异常，已自动回退为同步扩写模式。建议检查后端是否已执行最新数据库迁移。
           </p>
+        </div>
+      )}
+
+      {expandError && (
+        <div className="card bg-error/10 border-error/20 mb-6">
+          <p className="text-error">同步扩写失败：{expandError}</p>
         </div>
       )}
 
@@ -375,5 +398,21 @@ export default function PaperAIExpandPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function PaperAIExpandPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="flex items-center justify-center py-20">
+            <div className="text-muted">加载中...</div>
+          </div>
+        </div>
+      }
+    >
+      <PaperAIExpandPageContent />
+    </Suspense>
   );
 }

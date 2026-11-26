@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
 import { ArrowLeft, Download, FileText } from "lucide-react";
 
-export default function PaperExportPage() {
+function PaperExportPageContent() {
   const searchParams = useSearchParams();
   const paperId = Number(searchParams.get("paperId"));
   const [isExporting, setIsExporting] = useState(false);
@@ -110,6 +110,22 @@ export default function PaperExportPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function PaperExportPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="flex items-center justify-center py-20">
+            <div className="text-muted">加载中...</div>
+          </div>
+        </div>
+      }
+    >
+      <PaperExportPageContent />
+    </Suspense>
   );
 }
 

@@ -9,14 +9,14 @@
     "letters-backend"
   ],
   "scripts": {
-    "dev": "concurrently -n web,api -c blue,green \"npm run dev:web\" \"npm run dev:api\"",
-    "dev:web": "cd letters-frontend && npm run dev",
-    "dev:api": "cd letters-backend && npm run dev",
-    "build": "npm run build:web && npm run build:api",
-    "build:web": "cd letters-frontend && npm run build",
-    "build:api": "cd letters-backend && npm run build",
-    "install:all": "npm install && cd letters-frontend && npm install && cd ../letters-backend && npm install",
-    "db:push": "cd letters-backend && npm run db:push"
+    "dev": "concurrently -n web,api -c blue,green \"pnpm run dev:web\" \"pnpm run dev:api\"",
+    "dev:web": "pnpm --filter letters-frontend dev",
+    "dev:api": "pnpm --filter letters-backend dev",
+    "build": "pnpm run build:web && pnpm run build:api",
+    "build:web": "pnpm --filter letters-frontend build",
+    "build:api": "pnpm --filter letters-backend build",
+    "install:all": "pnpm install",
+    "db:push": "pnpm --filter letters-backend db:push"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

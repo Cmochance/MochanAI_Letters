@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
@@ -16,27 +16,50 @@ export default function ChapterDetailPage() {
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
+  const syncedChapterIdRef = useRef<number | null>(null);
+  const isEditingRef = useRef(false);
 
+  const utils = trpc.useUtils();
   const { data: chapter, isLoading } = trpc.chapters.get.useQuery({
     id: chapterId,
   });
+
+  useEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
 
   const updateChapter = trpc.chapters.update.useMutation({
     onSuccess: () => {
       setLastSaved(new Date());
       setIsSaving(false);
+      isEditingRef.current = false;
       setIsEditing(false);
+      utils.chapters.get.invalidate({ id: chapterId });
+      if (chapter?.novelId) {
+        utils.chapters.list.invalidate({ novelId: chapter.novelId });
+      } else {
+        utils.chapters.list.invalidate();
+      }
+      utils.novels.list.invalidate();
     },
     onError: () => {
       setIsSaving(false);
     },
   });
 
-  // Initialize form with chapter data
+  // Sync server data on initial load, chapter switch, or when not actively editing
   useEffect(() => {
-    if (chapter) {
-      setTitle(chapter.title);
-      setContent(chapter.content);
+    if (!chapter) return;
+    const isChapterSwitched = syncedChapterIdRef.current !== chapter.id;
+    if (!isChapterSwitched && isEditingRef.current) {
+      return;
+    }
+
+    syncedChapterIdRef.current = chapter.id;
+    setTitle(chapter.title);
+    setContent(chapter.content);
+    if (isChapterSwitched) {
+      isEditingRef.current = false;
       setIsEditing(false);
     }
   }, [chapter]);
@@ -45,11 +68,13 @@ export default function ChapterDetailPage() {
     if (!chapter) return;
 
     if (!isEditing) {
+      isEditingRef.current = true;
       setIsEditing(true);
       return;
     }
 
     if (title === chapter.title && content === chapter.content) {
+      isEditingRef.current = false;
       setIsEditing(false);
       return;
     }

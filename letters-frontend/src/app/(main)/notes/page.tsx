@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
-export default function LegacyNotesPage() {
+function LegacyNotesPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const novelId = Number(searchParams.get("novelId"));
@@ -21,5 +21,19 @@ export default function LegacyNotesPage() {
     <div className="content-container">
       <div className="text-center py-20 text-muted">正在跳转笔记页面...</div>
     </div>
+  );
+}
+
+export default function LegacyNotesPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="text-center py-20 text-muted">正在跳转笔记页面...</div>
+        </div>
+      }
+    >
+      <LegacyNotesPageContent />
+    </Suspense>
   );
 }

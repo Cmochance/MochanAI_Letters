@@ -140,24 +140,19 @@ export async function vectorizeChapter(
   userBaseUrl?: string,
   userModel?: string
 ): Promise<{ chunksCreated: number }> {
-  if (!hasEmbeddingRuntime(userApiKey)) {
-    console.warn("Embedding API not configured, skipping chapter vectorization");
-    return { chunksCreated: 0 };
-  }
-
   const chapter = await db.getChapterById(chapterId);
   if (!chapter) {
     throw new Error(`Chapter ${chapterId} not found`);
   }
 
-  if (chapter.content.length < MIN_CONTENT_LENGTH) {
+  const chunks = splitTextIntoChunks(chapter.content);
+  if (chunks.length === 0) {
+    await db.replaceChapterEmbeddings(chapter.id, []);
     return { chunksCreated: 0 };
   }
 
-  await db.deleteChapterEmbeddings(chapterId);
-
-  const chunks = splitTextIntoChunks(chapter.content);
-  if (chunks.length === 0) {
+  if (!hasEmbeddingRuntime(userApiKey)) {
+    console.warn("Embedding API not configured, skipping chapter vectorization");
     return { chunksCreated: 0 };
   }
 
@@ -167,6 +162,11 @@ export async function vectorizeChapter(
     userBaseUrl,
     userModel
   );
+  if (embeddings.length !== chunks.length) {
+    throw new Error(
+      `Embedding count mismatch for chapter ${chapter.id}: expected ${chunks.length}, got ${embeddings.length}`
+    );
+  }
 
   const embeddingData = chunks.map((chunk, index) => ({
     chapterId: chapter.id,
@@ -176,7 +176,7 @@ export async function vectorizeChapter(
     chunkIndex: index,
   }));
 
-  await db.createChapterEmbeddingsBatch(embeddingData);
+  await db.replaceChapterEmbeddings(chapter.id, embeddingData);
 
   return { chunksCreated: chunks.length };
 }
@@ -187,6 +187,11 @@ export async function vectorizeNovel(
   userBaseUrl?: string,
   userModel?: string
 ): Promise<{ totalChunks: number; chaptersProcessed: number }> {
+  if (!hasEmbeddingRuntime(userApiKey)) {
+    console.warn("Embedding API not configured, skipping novel vectorization");
+    return { totalChunks: 0, chaptersProcessed: 0 };
+  }
+
   const chapters = await db.getNovelChapters(novelId);
   let totalChunks = 0;
   let chaptersProcessed = 0;
@@ -217,26 +222,20 @@ export async function vectorizeNote(
   userBaseUrl?: string,
   userModel?: string
 ): Promise<{ chunksCreated: number }> {
-  if (!hasEmbeddingRuntime(userApiKey)) {
-    console.warn("Embedding API not configured, skipping note vectorization");
-    return { chunksCreated: 0 };
-  }
-
   const note = await db.getNoteById(noteId);
   if (!note || !note.novelId) {
     return { chunksCreated: 0 };
   }
 
   const embeddingSource = `${note.title}\n${note.content}`;
-  if (embeddingSource.length < MIN_CONTENT_LENGTH) {
-    await db.deleteNoteEmbeddings(note.id);
+  const chunks = splitTextIntoChunks(embeddingSource);
+  if (chunks.length === 0) {
+    await db.replaceNoteEmbeddings(note.id, []);
     return { chunksCreated: 0 };
   }
 
-  await db.deleteNoteEmbeddings(note.id);
-
-  const chunks = splitTextIntoChunks(embeddingSource);
-  if (chunks.length === 0) {
+  if (!hasEmbeddingRuntime(userApiKey)) {
+    console.warn("Embedding API not configured, skipping note vectorization");
     return { chunksCreated: 0 };
   }
 
@@ -246,6 +245,11 @@ export async function vectorizeNote(
     userBaseUrl,
     userModel
   );
+  if (embeddings.length !== chunks.length) {
+    throw new Error(
+      `Embedding count mismatch for note ${note.id}: expected ${chunks.length}, got ${embeddings.length}`
+    );
+  }
 
   const payload = chunks.map((chunk, index) => ({
     userId: note.userId,
@@ -257,7 +261,7 @@ export async function vectorizeNote(
     chunkIndex: index,
   }));
 
-  await db.createNoteEmbeddingsBatch(payload);
+  await db.replaceNoteEmbeddings(note.id, payload);
 
   return { chunksCreated: chunks.length };
 }
@@ -270,11 +274,6 @@ export async function vectorizePaperSection(
   userBaseUrl?: string,
   userModel?: string
 ): Promise<{ chunksCreated: number }> {
-  if (!hasEmbeddingRuntime(userApiKey)) {
-    console.warn("Embedding API not configured, skipping paper section vectorization");
-    return { chunksCreated: 0 };
-  }
-
   const section = await db.getPaperSectionById(sectionId);
   if (!section) {
     throw new Error(`Paper section ${sectionId} not found`);
@@ -289,15 +288,14 @@ export async function vectorizePaperSection(
   ]
     .filter(Boolean)
     .join("\n");
-  if (embeddingSource.length < MIN_CONTENT_LENGTH) {
-    await db.deletePaperSectionEmbeddings(section.id);
+  const chunks = splitTextIntoChunks(embeddingSource);
+  if (chunks.length === 0) {
+    await db.replacePaperSectionEmbeddings(section.id, []);
     return { chunksCreated: 0 };
   }
 
-  await db.deletePaperSectionEmbeddings(section.id);
-
-  const chunks = splitTextIntoChunks(embeddingSource);
-  if (chunks.length === 0) {
+  if (!hasEmbeddingRuntime(userApiKey)) {
+    console.warn("Embedding API not configured, skipping paper section vectorization");
     return { chunksCreated: 0 };
   }
 
@@ -307,6 +305,11 @@ export async function vectorizePaperSection(
     userBaseUrl,
     userModel
   );
+  if (embeddings.length !== chunks.length) {
+    throw new Error(
+      `Embedding count mismatch for paper section ${section.id}: expected ${chunks.length}, got ${embeddings.length}`
+    );
+  }
 
   const payload = chunks.map((chunk, index) => ({
     sectionId: section.id,
@@ -316,7 +319,7 @@ export async function vectorizePaperSection(
     chunkIndex: index,
   }));
 
-  await db.createPaperSectionEmbeddingsBatch(payload);
+  await db.replacePaperSectionEmbeddings(section.id, payload);
   return { chunksCreated: chunks.length };
 }
 
@@ -326,26 +329,20 @@ export async function vectorizePaperNote(
   userBaseUrl?: string,
   userModel?: string
 ): Promise<{ chunksCreated: number }> {
-  if (!hasEmbeddingRuntime(userApiKey)) {
-    console.warn("Embedding API not configured, skipping paper note vectorization");
-    return { chunksCreated: 0 };
-  }
-
   const note = await db.getPaperNoteByIdUnsafe(noteId);
   if (!note) {
     return { chunksCreated: 0 };
   }
 
   const source = `${note.title}\n${note.content}`;
-  if (source.length < MIN_CONTENT_LENGTH) {
-    await db.deletePaperNoteEmbeddings(note.id);
+  const chunks = splitTextIntoChunks(source);
+  if (chunks.length === 0) {
+    await db.replacePaperNoteEmbeddings(note.id, []);
     return { chunksCreated: 0 };
   }
 
-  await db.deletePaperNoteEmbeddings(note.id);
-
-  const chunks = splitTextIntoChunks(source);
-  if (chunks.length === 0) {
+  if (!hasEmbeddingRuntime(userApiKey)) {
+    console.warn("Embedding API not configured, skipping paper note vectorization");
     return { chunksCreated: 0 };
   }
 
@@ -355,6 +352,11 @@ export async function vectorizePaperNote(
     userBaseUrl,
     userModel
   );
+  if (embeddings.length !== chunks.length) {
+    throw new Error(
+      `Embedding count mismatch for paper note ${note.id}: expected ${chunks.length}, got ${embeddings.length}`
+    );
+  }
 
   const payload = chunks.map((chunk, index) => ({
     userId: note.userId,
@@ -366,7 +368,7 @@ export async function vectorizePaperNote(
     chunkIndex: index,
   }));
 
-  await db.createPaperNoteEmbeddingsBatch(payload);
+  await db.replacePaperNoteEmbeddings(note.id, payload);
   return { chunksCreated: chunks.length };
 }
 

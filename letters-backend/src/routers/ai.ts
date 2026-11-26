@@ -15,6 +15,7 @@ import {
   getNovelEmbeddingStats,
   searchRAGContext,
 } from "../services/rag.js";
+import { ensureNovelOwner, ensureChapterOwner } from "./ownership.js";
 
 function getJobErrorMessage(error: unknown) {
   if (error instanceof Error) {
@@ -178,10 +179,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel || novel.userId !== ctx.user.id) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Novel not found" });
-      }
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       await ensureNovelChapterOwner(input.novelId, input.chapterId);
 
       const resolvedChapterNumber = await resolveChapterNumber(
@@ -245,10 +243,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel || novel.userId !== ctx.user.id) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Novel not found" });
-      }
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       await ensureNovelChapterOwner(input.novelId, input.chapterId);
 
       const settings = await db.getUserSettings(ctx.user.id);
@@ -280,10 +275,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel || novel.userId !== ctx.user.id) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Novel not found" });
-      }
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       await ensureNovelChapterOwner(input.novelId, input.chapterId);
 
       const chapter = await db.getChapterById(input.chapterId);
@@ -316,10 +308,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel || novel.userId !== ctx.user.id) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Novel not found" });
-      }
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       await ensureNovelChapterOwner(input.novelId, input.chapterId);
 
       const { outlineText, planDocumentId } = await resolveOutlineFromInput(
@@ -401,10 +390,7 @@ export const aiRouter = router({
       })
     )
     .query(async ({ ctx, input }) => {
-      const novel = await db.getNovelById(input.novelId);
-      if (!novel || novel.userId !== ctx.user.id) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Novel not found" });
-      }
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       await ensureNovelChapterOwner(input.novelId, input.chapterId);
 
       let jobs;
@@ -444,6 +430,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await ensureChapterOwner(ctx.user.id, input.chapterId);
       const settings = await db.getUserSettings(ctx.user.id);
 
       const result = await vectorizeChapter(
@@ -463,6 +450,7 @@ export const aiRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       const settings = await db.getUserSettings(ctx.user.id);
 
       const result = await vectorizeNovel(
@@ -481,7 +469,8 @@ export const aiRouter = router({
         novelId: z.number(),
       })
     )
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       return getNovelEmbeddingStats(input.novelId);
     }),
 
@@ -494,6 +483,7 @@ export const aiRouter = router({
       })
     )
     .query(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       const settings = await db.getUserSettings(ctx.user.id);
 
       const results = await searchRAGContext(

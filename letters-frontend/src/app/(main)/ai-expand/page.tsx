@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
@@ -16,7 +16,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 
-export default function AIExpandPage() {
+function AIExpandPageContent() {
   const searchParams = useSearchParams();
   const novelId = Number(searchParams.get("novelId"));
   const chapterId = Number(searchParams.get("chapterId"));
@@ -32,6 +32,7 @@ export default function AIExpandPage() {
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [expandError, setExpandError] = useState<string | null>(null);
   const [fallbackMode, setFallbackMode] = useState(false);
   const [resolvedPlanDocumentId, setResolvedPlanDocumentId] = useState<number | null>(
     Number.isFinite(initialPlanDocumentId) && initialPlanDocumentId > 0
@@ -42,6 +43,15 @@ export default function AIExpandPage() {
     Number.isFinite(initialVersion) && initialVersion > 0 ? initialVersion : null
   );
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (saveNoticeTimerRef.current) clearTimeout(saveNoticeTimerRef.current);
+    };
+  }, []);
 
   const hasPlanDocumentId = Boolean(resolvedPlanDocumentId);
   const hasVersion = Boolean(resolvedVersion);
@@ -97,12 +107,14 @@ export default function AIExpandPage() {
 
   const expandContentAsync = trpc.ai.expandContentAsync.useMutation({
     onSuccess: (data) => {
+      setExpandError(null);
       setExpandedContent("");
       setJobId(data.jobId);
     },
   });
   const expandContentSync = trpc.ai.expandContent.useMutation({
     onSuccess: (data) => {
+      setExpandError(null);
       setExpandedContent(data.content);
       setJobId(null);
     },
@@ -157,46 +169,51 @@ export default function AIExpandPage() {
 
   const handleExpand = async () => {
     if (!novelId || !outline.trim()) return;
+    setExpandError(null);
+
+    const payload = {
+      novelId,
+      chapterId: hasChapterId ? chapterId : undefined,
+      outline,
+      targetWords,
+      planDocumentId: hasPlanDocumentId ? resolvedPlanDocumentId || undefined : undefined,
+      version: hasVersion ? resolvedVersion || undefined : undefined,
+    };
+
     if (fallbackMode) {
-      await expandContentSync.mutateAsync({
-        novelId,
-        chapterId: hasChapterId ? chapterId : undefined,
-        outline,
-        targetWords,
-        planDocumentId: hasPlanDocumentId ? resolvedPlanDocumentId || undefined : undefined,
-        version: hasVersion ? resolvedVersion || undefined : undefined,
-      });
+      try {
+        await expandContentSync.mutateAsync(payload);
+      } catch (syncError) {
+        console.error("Sync expand failed", syncError);
+        setExpandError(
+          syncError instanceof Error ? syncError.message : "同步扩写失败，请重试"
+        );
+      }
       return;
     }
 
     try {
-      const data = await expandContentAsync.mutateAsync({
-        novelId,
-        chapterId: hasChapterId ? chapterId : undefined,
-        outline,
-        targetWords,
-        planDocumentId: hasPlanDocumentId ? resolvedPlanDocumentId || undefined : undefined,
-        version: hasVersion ? resolvedVersion || undefined : undefined,
-      });
+      const data = await expandContentAsync.mutateAsync(payload);
       setSelectedJobId(data.jobId);
     } catch (error) {
       console.error("Async expand failed, fallback to sync expand", error);
       setFallbackMode(true);
-      await expandContentSync.mutateAsync({
-        novelId,
-        chapterId: hasChapterId ? chapterId : undefined,
-        outline,
-        targetWords,
-        planDocumentId: hasPlanDocumentId ? resolvedPlanDocumentId || undefined : undefined,
-        version: hasVersion ? resolvedVersion || undefined : undefined,
-      });
+      try {
+        await expandContentSync.mutateAsync(payload);
+      } catch (syncError) {
+        console.error("Sync fallback expand failed", syncError);
+        setExpandError(
+          syncError instanceof Error ? syncError.message : "同步扩写失败，请重试"
+        );
+      }
     }
   };
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(expandedContent);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleScrollDown = () => {
@@ -226,7 +243,8 @@ export default function AIExpandPage() {
       });
 
       setSaveNotice(`已保存章节，自动命名为：${titleResult.title}`);
-      setTimeout(() => setSaveNotice(null), 2500);
+      if (saveNoticeTimerRef.current) clearTimeout(saveNoticeTimerRef.current);
+      saveNoticeTimerRef.current = setTimeout(() => setSaveNotice(null), 2500);
     } catch (error) {
       const message = error instanceof Error ? error.message : "保存失败，请重试";
       setSaveError(message);
@@ -352,6 +370,12 @@ export default function AIExpandPage() {
           <p className="text-foreground text-sm">
             异步任务接口异常，已自动回退为同步扩写模式。建议检查后端是否已执行最新数据库迁移。
           </p>
+        </div>
+      )}
+
+      {expandError && (
+        <div className="card bg-error/10 border-error/20 mb-6">
+          <p className="text-error">同步扩写失败：{expandError}</p>
         </div>
       )}
 
@@ -513,5 +537,21 @@ export default function AIExpandPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function AIExpandPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="flex items-center justify-center py-20">
+            <div className="text-muted">加载中...</div>
+          </div>
+        </div>
+      }
+    >
+      <AIExpandPageContent />
+    </Suspense>
   );
 }

@@ -34,6 +34,7 @@ export default function NovelDetailPage() {
   const createChapter = trpc.chapters.create.useMutation({
     onSuccess: (data) => {
       utils.chapters.list.invalidate({ novelId });
+      utils.novels.list.invalidate();
       setIsCreatingChapter(false);
       setNewChapterTitle("");
       setNewChapterNumber((chapters?.length || 0) + 1);
@@ -44,6 +45,7 @@ export default function NovelDetailPage() {
   const deleteChapter = trpc.chapters.delete.useMutation({
     onSuccess: () => {
       utils.chapters.list.invalidate({ novelId });
+      utils.novels.list.invalidate();
     },
   });
   const deleteNovel = trpc.novels.delete.useMutation({

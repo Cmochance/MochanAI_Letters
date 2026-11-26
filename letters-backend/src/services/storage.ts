@@ -90,6 +90,8 @@ export async function uploadFile(
   };
 }
 
+const REMOTE_FETCH_TIMEOUT_MS = 30_000;
+
 /**
  * Upload a file from a URL to R2 storage
  * @param key - The object key (path) in the bucket
@@ -100,7 +102,9 @@ export async function uploadFromUrl(
   key: string,
   sourceUrl: string
 ): Promise<{ key: string; url: string }> {
-  const response = await fetch(sourceUrl);
+  const response = await fetch(sourceUrl, {
+    signal: AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Failed to fetch file from URL: ${response.statusText}`);
   }
@@ -277,6 +281,84 @@ export async function deleteFile(key: string): Promise<void> {
   await client.send(command);
 }
 
+export type StorageKeyValidationResult =
+  | { valid: true }
+  | { valid: false; reason: string };
+
+/**
+ * Validate that a storage object key stays strictly within an expected prefix
+ * and rejects traversal segments, empty segments, query/hash/backslash characters,
+ * and percent-encoded traversal sequences.
+ */
+export function validateScopedStorageKey(
+  key: string,
+  expectedPrefix: string
+): StorageKeyValidationResult {
+  if (!key.startsWith(expectedPrefix)) {
+    return { valid: false, reason: "Invalid object key scope" };
+  }
+
+  if (/[\\?#]/.test(key)) {
+    return { valid: false, reason: "Invalid object key" };
+  }
+
+  const segments = key.split("/");
+  for (const segment of segments) {
+    if (!segment || segment === "." || segment === "..") {
+      return { valid: false, reason: "Invalid object key path" };
+    }
+
+    let current = segment;
+    for (let pass = 0; pass < 5; pass++) {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(current);
+      } catch {
+        return { valid: false, reason: "Invalid object key encoding" };
+      }
+
+      if (
+        !decoded ||
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("/") ||
+        decoded.includes("\\") ||
+        decoded.includes("?") ||
+        decoded.includes("#")
+      ) {
+        return { valid: false, reason: "Invalid object key path" };
+      }
+
+      if (decoded === current) {
+        break;
+      }
+      current = decoded;
+      if (pass === 4) {
+        return { valid: false, reason: "Invalid object key encoding" };
+      }
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Split a filename into its base name and sanitized extension.
+ * Only treats a '.' as an extension separator when it is present and not the first character.
+ */
+export function splitFilename(filename: string): {
+  baseName: string;
+  ext: string;
+} {
+  const leaf = filename.split(/[\\/]/).pop() || "";
+  const dotIndex = leaf.lastIndexOf(".");
+  if (dotIndex <= 0) {
+    return { baseName: leaf, ext: "" };
+  }
+  const ext = leaf.slice(dotIndex + 1).replace(/[^a-zA-Z0-9]/g, "");
+  return { baseName: leaf.slice(0, dotIndex), ext };
+}
+
 /**
  * Generate a unique key for a file
  * @param prefix - Prefix for the key (e.g., "covers", "exports")
@@ -291,11 +373,10 @@ export function generateFileKey(
 ): string {
   const timestamp = Date.now();
   const random = Math.random().toString(36).substring(2, 8);
-  const ext = filename.split(".").pop() || "";
-  const safeName = filename
-    .replace(/\.[^/.]+$/, "")
-    .replace(/[^a-zA-Z0-9-_]/g, "_")
-    .substring(0, 50);
+  const { baseName, ext: rawExt } = splitFilename(filename);
+  const ext = rawExt || "bin";
+  const safeName =
+    baseName.replace(/[^a-zA-Z0-9-_]/g, "_").substring(0, 50) || "file";
 
   if (userId) {
     return `${prefix}/${userId}/${timestamp}-${random}-${safeName}.${ext}`;

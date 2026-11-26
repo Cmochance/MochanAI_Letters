@@ -7,6 +7,8 @@ import {
   getPublicUrl,
   getUploadUrl,
   isStorageConfigured,
+  splitFilename,
+  validateScopedStorageKey,
 } from "../services/storage.js";
 
 function generatePaperFigureKey(options: {
@@ -16,11 +18,9 @@ function generatePaperFigureKey(options: {
 }): string {
   const timestamp = Date.now();
   const random = Math.random().toString(36).substring(2, 8);
-  const ext = options.filename.split(".").pop() || "";
-  const safeName = options.filename
-    .replace(/\.[^/.]+$/, "")
-    .replace(/[^a-zA-Z0-9-_]/g, "_")
-    .substring(0, 50);
+  const { baseName, ext } = splitFilename(options.filename);
+  const safeName =
+    baseName.replace(/[^a-zA-Z0-9-_]/g, "_").substring(0, 50) || "file";
 
   const normalizedExt = ext ? `.${ext}` : "";
   return `paper-figures/${options.userId}/${options.paperId}/${timestamp}-${random}-${safeName}${normalizedExt}`;
@@ -75,10 +75,11 @@ export const paperFilesRouter = router({
       await ensurePaperOwner(ctx.user.id, input.paperId);
 
       const expectedPrefix = `paper-figures/${ctx.user.id}/${input.paperId}/`;
-      if (!input.key.startsWith(expectedPrefix)) {
+      const keyCheck = validateScopedStorageKey(input.key, expectedPrefix);
+      if (!keyCheck.valid) {
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: "Invalid object key scope",
+          message: keyCheck.reason,
         });
       }
 

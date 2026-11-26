@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
+import { getSafeHttpUrl } from "@/lib/utils";
 import { ArrowLeft, Sparkles, Eye, Save, RefreshCw } from "lucide-react";
 
 type PartType = "body" | "introduction" | "conclusion" | "abstract" | "title";
@@ -39,7 +40,7 @@ function savedLabel(part: PartType) {
   return "标题";
 }
 
-export default function PaperWritingPage() {
+function PaperWritingPageContent() {
   const searchParams = useSearchParams();
   const paperId = Number(searchParams.get("paperId"));
 
@@ -317,34 +318,42 @@ export default function PaperWritingPage() {
                     来源（{displayed.providerUsed === "vertex" ? "Vertex RAG" : "pgvector 回退"}）
                   </summary>
                   <div className="mt-3 space-y-3">
-                    {displayed.sources.slice(0, 12).map((source, index) => (
-                      <div key={`${source.provider}-${index}`} className="rounded-lg border border-border p-3">
-                        <div className="text-xs text-muted mb-1">
-                          {source.provider === "vertex" ? "Vertex" : "pgvector"}
-                          {typeof source.score === "number"
-                            ? ` · score=${source.score.toFixed(3)}`
-                            : ""}
-                        </div>
-                        {source.title && (
-                          <div className="text-sm font-medium text-foreground mb-1">
-                            {source.title}
+                    {displayed.sources.slice(0, 12).map((source, index) => {
+                      const safeUri = getSafeHttpUrl(source.uri);
+                      return (
+                        <div key={`${source.provider}-${index}`} className="rounded-lg border border-border p-3">
+                          <div className="text-xs text-muted mb-1">
+                            {source.provider === "vertex" ? "Vertex" : "pgvector"}
+                            {typeof source.score === "number"
+                              ? ` · score=${source.score.toFixed(3)}`
+                              : ""}
                           </div>
-                        )}
-                        {source.uri && (
-                          <a
-                            href={source.uri}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-xs text-primary hover:underline break-all"
-                          >
-                            {source.uri}
-                          </a>
-                        )}
-                        <div className="text-sm text-foreground whitespace-pre-wrap mt-1">
-                          {source.snippet}
+                          {source.title && (
+                            <div className="text-sm font-medium text-foreground mb-1">
+                              {source.title}
+                            </div>
+                          )}
+                          {source.uri &&
+                            (safeUri ? (
+                              <a
+                                href={safeUri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs text-primary hover:underline break-all"
+                              >
+                                {source.uri}
+                              </a>
+                            ) : (
+                              <div className="text-xs text-muted break-all">
+                                {source.uri}
+                              </div>
+                            ))}
+                          <div className="text-sm text-foreground whitespace-pre-wrap mt-1">
+                            {source.snippet}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </details>
               )}
@@ -353,5 +362,21 @@ export default function PaperWritingPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function PaperWritingPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="flex items-center justify-center py-20">
+            <div className="text-muted">加载中...</div>
+          </div>
+        </div>
+      }
+    >
+      <PaperWritingPageContent />
+    </Suspense>
   );
 }

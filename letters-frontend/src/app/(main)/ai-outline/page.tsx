@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { trpc } from "@/lib/trpc";
@@ -18,7 +18,7 @@ type OutlineState = (OutlinePayload & {
   version: number;
 }) | null;
 
-export default function AIOutlinePage() {
+function AIOutlinePageContent() {
   const searchParams = useSearchParams();
   const novelId = Number(searchParams.get("novelId"));
   const chapterId = Number(searchParams.get("chapterId"));
@@ -36,6 +36,14 @@ export default function AIOutlinePage() {
   const [copied, setCopied] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const syncedScopeKeyRef = useRef<string | null>(null);
+  const isEditingRef = useRef(false);
+
+  const planScopeKey = `${novelId}:${chapterNumber}:${hasChapterId ? chapterId : ""}`;
+
+  useEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
 
   const utils = trpc.useUtils();
   const chapterQuery = trpc.chapters.get.useQuery(
@@ -77,11 +85,18 @@ export default function AIOutlinePage() {
   );
 
   useEffect(() => {
+    const isScopeSwitched = syncedScopeKeyRef.current !== planScopeKey;
+    if (!isScopeSwitched && isEditingRef.current) {
+      return;
+    }
+    syncedScopeKeyRef.current = planScopeKey;
+
     if (!latestPlanQuery.data) {
       setOutline(null);
       setDraft({ theme: "", framework: "", conflicts: "", interactions: "" });
       setRestored(false);
       setSelectedVersion(null);
+      isEditingRef.current = false;
       setIsEditing(false);
       return;
     }
@@ -104,8 +119,11 @@ export default function AIOutlinePage() {
     });
     setSelectedVersion(latestPlanQuery.data.version);
     setRestored(true);
-    setIsEditing(false);
-  }, [latestPlanQuery.data]);
+    if (isScopeSwitched) {
+      isEditingRef.current = false;
+      setIsEditing(false);
+    }
+  }, [latestPlanQuery.data, planScopeKey]);
 
   const generateOutline = trpc.ai.generateOutline.useMutation({
     onSuccess: (data) => {
@@ -126,6 +144,7 @@ export default function AIOutlinePage() {
       });
       setSelectedVersion(data.version);
       setRestored(false);
+      isEditingRef.current = false;
       setIsEditing(false);
       utils.plans.getLatest.invalidate({
         workspaceType: "novel",
@@ -158,6 +177,7 @@ export default function AIOutlinePage() {
       });
       setSelectedVersion(data.version);
       setRestored(false);
+      isEditingRef.current = false;
       setIsEditing(false);
       utils.plans.listVersions.invalidate({
         planDocumentId: data.planDocumentId,
@@ -213,6 +233,7 @@ export default function AIOutlinePage() {
     });
     setSelectedVersion(version);
     setRestored(true);
+    isEditingRef.current = false;
     setIsEditing(false);
   };
 
@@ -233,6 +254,7 @@ export default function AIOutlinePage() {
       conflicts: outline.conflicts,
       interactions: outline.interactions,
     });
+    isEditingRef.current = true;
     setIsEditing(true);
   };
 
@@ -244,6 +266,7 @@ export default function AIOutlinePage() {
       conflicts: outline.conflicts,
       interactions: outline.interactions,
     });
+    isEditingRef.current = false;
     setIsEditing(false);
   };
 
@@ -470,5 +493,21 @@ export default function AIOutlinePage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function AIOutlinePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="content-container">
+          <div className="flex items-center justify-center py-20">
+            <div className="text-muted">加载中...</div>
+          </div>
+        </div>
+      }
+    >
+      <AIOutlinePageContent />
+    </Suspense>
   );
 }

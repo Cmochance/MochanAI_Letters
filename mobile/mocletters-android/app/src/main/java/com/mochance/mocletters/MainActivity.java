@@ -1,5 +1,6 @@
 package com.mochance.mocletters;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -9,10 +10,56 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.appcompat.app.AppCompatActivity;
+import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity {
   private static final String HOME_URL = "https://chenmo.mochance.xyz/";
+  private static final String[] ALLOWED_DOMAINS = {
+    "mochance.xyz",
+    "alyse.store",
+  };
+  private static final String[] ALLOWED_EXTERNAL_SCHEMES = {
+    "https",
+    "http",
+    "mailto",
+    "tel",
+  };
   private WebView webView;
+
+  private boolean isAllowedInAppUri(Uri uri) {
+    String scheme = uri.getScheme();
+    if (!"https".equalsIgnoreCase(scheme)) {
+      return false;
+    }
+
+    String host = uri.getHost();
+    if (host == null || host.isEmpty()) {
+      return false;
+    }
+
+    String normalizedHost = host.toLowerCase(Locale.ROOT);
+    for (String domain : ALLOWED_DOMAINS) {
+      if (normalizedHost.equals(domain) || normalizedHost.endsWith("." + domain)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean isAllowedExternalUri(Uri uri) {
+    String scheme = uri.getScheme();
+    if (scheme == null) {
+      return false;
+    }
+
+    String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+    for (String allowedScheme : ALLOWED_EXTERNAL_SCHEMES) {
+      if (allowedScheme.equals(normalizedScheme)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -36,16 +83,29 @@ public class MainActivity extends AppCompatActivity {
         new WebViewClient() {
           @Override
           public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if (request == null) return true;
             Uri uri = request.getUrl();
-            String scheme = uri.getScheme();
-            if (scheme == null) return false;
+            if (uri == null) return true;
 
-            if (scheme.equals("http") || scheme.equals("https")) {
+            if (isAllowedInAppUri(uri)) {
               return false;
             }
 
+            if (!request.isForMainFrame()) {
+              return true;
+            }
+
+            if (!isAllowedExternalUri(uri)) {
+              return true;
+            }
+
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-            startActivity(intent);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            try {
+              startActivity(intent);
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+              // Ignore unresolvable or restricted external intents to prevent crashes.
+            }
             return true;
           }
         });

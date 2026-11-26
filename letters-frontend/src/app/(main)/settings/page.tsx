@@ -19,11 +19,22 @@ export default function SettingsPage() {
     embeddingBaseUrl: "",
     embeddingModel: "",
   });
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const [clearEmbeddingApiKey, setClearEmbeddingApiKey] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
 
+  const utils = trpc.useUtils();
   const { data: settings, isLoading } = trpc.settings.get.useQuery();
   const updateSettings = trpc.settings.update.useMutation({
-    onSuccess: () => {
+    onSuccess: async () => {
+      setFormData((prev) => ({
+        ...prev,
+        apiKey: "",
+        embeddingApiKey: "",
+      }));
+      setClearApiKey(false);
+      setClearEmbeddingApiKey(false);
+      await utils.settings.get.invalidate();
       setIsSaved(true);
       setTimeout(() => setIsSaved(false), 2000);
     },
@@ -32,26 +43,40 @@ export default function SettingsPage() {
   useEffect(() => {
     if (settings) {
       setFormData({
-        apiKey: settings.apiKey || "",
+        apiKey: "",
         apiBaseUrl: settings.apiBaseUrl || "",
         modelName: settings.modelName || "",
         writingStyle: settings.writingStyle || "",
-        embeddingApiKey: settings.embeddingApiKey || "",
+        embeddingApiKey: "",
         embeddingBaseUrl: settings.embeddingBaseUrl || "",
         embeddingModel: settings.embeddingModel || "",
       });
+      setClearApiKey(false);
+      setClearEmbeddingApiKey(false);
     }
   }, [settings]);
 
   const handleSave = () => {
+    setIsSaved(false);
+    const trimmedApiKey = formData.apiKey.trim();
+    const trimmedEmbeddingApiKey = formData.embeddingApiKey.trim();
+
     updateSettings.mutate({
-      apiKey: formData.apiKey || undefined,
-      apiBaseUrl: formData.apiBaseUrl || undefined,
-      modelName: formData.modelName || undefined,
-      writingStyle: formData.writingStyle || undefined,
-      embeddingApiKey: formData.embeddingApiKey || undefined,
-      embeddingBaseUrl: formData.embeddingBaseUrl || undefined,
-      embeddingModel: formData.embeddingModel || undefined,
+      ...(clearApiKey
+        ? { clearApiKey: true }
+        : trimmedApiKey
+          ? { apiKey: trimmedApiKey }
+          : {}),
+      apiBaseUrl: formData.apiBaseUrl.trim(),
+      modelName: formData.modelName.trim(),
+      writingStyle: formData.writingStyle,
+      ...(clearEmbeddingApiKey
+        ? { clearEmbeddingApiKey: true }
+        : trimmedEmbeddingApiKey
+          ? { embeddingApiKey: trimmedEmbeddingApiKey }
+          : {}),
+      embeddingBaseUrl: formData.embeddingBaseUrl.trim(),
+      embeddingModel: formData.embeddingModel.trim(),
     });
   };
 
@@ -98,18 +123,54 @@ export default function SettingsPage() {
         ) : (
           <div className="space-y-4">
             <div>
-              <label className="flex items-center gap-2 text-sm font-medium mb-2">
-                <Key className="w-4 h-4 text-muted" />
-                {t("apiKey")}
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <Key className="w-4 h-4 text-muted" />
+                  {t("apiKey")}
+                </label>
+                {settings?.hasApiKey && !clearApiKey && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-muted font-mono">
+                      {t("apiKeyConfigured", { masked: settings.apiKey || "***" })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearApiKey(true);
+                        setFormData((prev) => ({ ...prev, apiKey: "" }));
+                      }}
+                      className="text-error hover:underline"
+                    >
+                      {t("clearApiKey")}
+                    </button>
+                  </div>
+                )}
+                {clearApiKey && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-error">{t("apiKeyPendingClear")}</span>
+                    <button
+                      type="button"
+                      onClick={() => setClearApiKey(false)}
+                      className="text-muted hover:underline"
+                    >
+                      {tc("cancel")}
+                    </button>
+                  </div>
+                )}
+              </div>
               <input
                 type="password"
                 value={formData.apiKey}
-                onChange={(e) =>
-                  setFormData({ ...formData, apiKey: e.target.value })
-                }
+                onChange={(e) => {
+                  setClearApiKey(false);
+                  setFormData({ ...formData, apiKey: e.target.value });
+                }}
                 className="input"
-                placeholder={t("apiKeyPlaceholder")}
+                placeholder={
+                  settings?.hasApiKey && !clearApiKey
+                    ? t("apiKeyKeepPlaceholder")
+                    : t("apiKeyPlaceholder")
+                }
               />
             </div>
 
@@ -165,18 +226,56 @@ export default function SettingsPage() {
         ) : (
           <div className="space-y-4">
             <div>
-              <label className="flex items-center gap-2 text-sm font-medium mb-2">
-                <Key className="w-4 h-4 text-muted" />
-                {t("embeddingApiKey")}
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <Key className="w-4 h-4 text-muted" />
+                  {t("embeddingApiKey")}
+                </label>
+                {settings?.hasEmbeddingApiKey && !clearEmbeddingApiKey && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-muted font-mono">
+                      {t("apiKeyConfigured", {
+                        masked: settings.embeddingApiKey || "***",
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearEmbeddingApiKey(true);
+                        setFormData((prev) => ({ ...prev, embeddingApiKey: "" }));
+                      }}
+                      className="text-error hover:underline"
+                    >
+                      {t("clearApiKey")}
+                    </button>
+                  </div>
+                )}
+                {clearEmbeddingApiKey && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-error">{t("apiKeyPendingClear")}</span>
+                    <button
+                      type="button"
+                      onClick={() => setClearEmbeddingApiKey(false)}
+                      className="text-muted hover:underline"
+                    >
+                      {tc("cancel")}
+                    </button>
+                  </div>
+                )}
+              </div>
               <input
                 type="password"
                 value={formData.embeddingApiKey}
-                onChange={(e) =>
-                  setFormData({ ...formData, embeddingApiKey: e.target.value })
-                }
+                onChange={(e) => {
+                  setClearEmbeddingApiKey(false);
+                  setFormData({ ...formData, embeddingApiKey: e.target.value });
+                }}
                 className="input"
-                placeholder={t("apiKeyPlaceholder")}
+                placeholder={
+                  settings?.hasEmbeddingApiKey && !clearEmbeddingApiKey
+                    ? t("apiKeyKeepPlaceholder")
+                    : t("apiKeyPlaceholder")
+                }
               />
             </div>
 
@@ -245,6 +344,9 @@ export default function SettingsPage() {
           {updateSettings.isPending ? tc("loading") : tc("save")}
         </button>
         {isSaved && <span className="text-success text-sm">{t("saveSuccess")}</span>}
+        {updateSettings.error && (
+          <span className="text-error text-sm">{updateSettings.error.message}</span>
+        )}
       </div>
     </div>
   );

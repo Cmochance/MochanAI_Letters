@@ -240,8 +240,8 @@ export async function syncPaperKnowledge(
     return { state: "disabled", processed: 0 };
   }
 
-  const locked = await db.tryAcquirePaperKbLock(paperId);
-  if (!locked) {
+  const lockToken = await db.tryAcquirePaperKbLock(paperId);
+  if (!lockToken) {
     const status = await db.getPaperKbSyncStatusSummary(paperId);
     return {
       state: status.state,
@@ -250,23 +250,31 @@ export async function syncPaperKnowledge(
   }
 
   let processed = 0;
+  let lockLost = false;
   try {
     const candidates = await db.listPaperKbSyncItemsByStatus(
       paperId,
       options?.force
         ? ["pending", "syncing", "error", "delete_pending", "synced"]
-        : ["pending", "error", "delete_pending"],
+        : ["pending", "syncing", "error", "delete_pending"],
       options?.limit ?? 200
     );
 
     for (const item of candidates.reverse()) {
+      const renewed = await db.renewPaperKbLock(paperId, lockToken);
+      if (!renewed) {
+        lockLost = true;
+        break;
+      }
       await processSyncItem(item, Boolean(options?.force));
       processed += 1;
     }
 
-    await db.updatePaper(paperId, {
-      vertexLastSyncAt: new Date(),
-    });
+    if (!lockLost) {
+      await db.updatePaper(paperId, {
+        vertexLastSyncAt: new Date(),
+      });
+    }
 
     const status = await db.getPaperKbSyncStatusSummary(paperId);
     return {
@@ -274,7 +282,9 @@ export async function syncPaperKnowledge(
       processed,
     };
   } finally {
-    await db.releasePaperKbLock(paperId);
+    await db.releasePaperKbLock(paperId, lockToken).catch((error) => {
+      console.error(`Failed to release paper KB lock for paper ${paperId}:`, error);
+    });
   }
 }
 

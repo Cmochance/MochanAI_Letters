@@ -54,3 +54,68 @@ export function truncateText(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text;
   return text.slice(0, maxLength) + "...";
 }
+
+/**
+ * 校验并返回安全的 http/https 外链，防止 javascript:/data: 等不安全协议注入
+ */
+export function getSafeHttpUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const AUTH_PATHS = ["/login", "/register"];
+
+export function isAuthPath(pathname: string): boolean {
+  const normalized = pathname.toLowerCase();
+  return AUTH_PATHS.some(
+    (path) => normalized === path || normalized.startsWith(`${path}/`)
+  );
+}
+
+/**
+ * 校验并规范化站内重定向路径，防止开放重定向或跳回认证页
+ */
+export function sanitizeNextPath(
+  rawNext: string | null | undefined,
+  fallback = "/novels",
+  baseUrlInput?: string
+): string {
+  if (
+    !rawNext ||
+    !rawNext.startsWith("/") ||
+    rawNext.startsWith("//") ||
+    rawNext.startsWith("/\\")
+  ) {
+    return fallback;
+  }
+
+  try {
+    const baseOrigin =
+      baseUrlInput ??
+      (typeof window !== "undefined" ? window.location.origin : "http://localhost");
+    const baseUrl = new URL(baseOrigin);
+    const nextUrl = new URL(rawNext, baseUrl);
+    if (
+      nextUrl.origin !== baseUrl.origin ||
+      !nextUrl.pathname.startsWith("/") ||
+      nextUrl.pathname.startsWith("//") ||
+      nextUrl.pathname.startsWith("/\\") ||
+      isAuthPath(nextUrl.pathname)
+    ) {
+      return fallback;
+    }
+    return `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+  } catch {
+    return fallback;
+  }
+}

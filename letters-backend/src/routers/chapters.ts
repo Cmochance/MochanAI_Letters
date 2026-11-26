@@ -3,18 +3,20 @@ import { router, protectedProcedure } from "../trpc.js";
 import * as db from "../db/queries.js";
 import { countWords } from "../services/utils.js";
 import { vectorizeChapter } from "../services/rag.js";
+import { ensureNovelOwner, ensureChapterOwner } from "./ownership.js";
 
 export const chaptersRouter = router({
   list: protectedProcedure
     .input(z.object({ novelId: z.number() }))
-    .query(({ input }) => {
+    .query(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.novelId);
       return db.getNovelChapters(input.novelId);
     }),
 
   get: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .query(({ input }) => {
-      return db.getChapterById(input.id);
+    .query(async ({ ctx, input }) => {
+      return ensureChapterOwner(ctx.user.id, input.id);
     }),
 
   create: protectedProcedure
@@ -26,15 +28,24 @@ export const chaptersRouter = router({
         content: z.string(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.novelId);
+
       const wordCount = countWords(input.content);
       const created = await db.createChapterAtPosition({
         ...input,
         wordCount,
       });
 
+      const settings = await db.getUserSettings(ctx.user.id);
+
       // Vectorize chapter in background
-      vectorizeChapter(created.id).catch((err) => {
+      vectorizeChapter(
+        created.id,
+        settings?.embeddingApiKey || undefined,
+        settings?.embeddingBaseUrl || undefined,
+        settings?.embeddingModel || undefined
+      ).catch((err) => {
         console.error("Failed to vectorize chapter:", err);
       });
 
@@ -52,10 +63,12 @@ export const chaptersRouter = router({
         content: z.string().optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await ensureChapterOwner(ctx.user.id, input.id);
+
       const updateData: Record<string, unknown> = {};
-      if (input.title) updateData.title = input.title;
-      if (input.content) {
+      if (input.title !== undefined) updateData.title = input.title;
+      if (input.content !== undefined) {
         updateData.content = input.content;
         updateData.wordCount = countWords(input.content);
       }
@@ -63,8 +76,14 @@ export const chaptersRouter = router({
       await db.updateChapter(input.id, updateData);
 
       // Re-vectorize if content changed
-      if (input.content) {
-        vectorizeChapter(input.id).catch((err) => {
+      if (input.content !== undefined) {
+        const settings = await db.getUserSettings(ctx.user.id);
+        vectorizeChapter(
+          input.id,
+          settings?.embeddingApiKey || undefined,
+          settings?.embeddingBaseUrl || undefined,
+          settings?.embeddingModel || undefined
+        ).catch((err) => {
           console.error("Failed to vectorize chapter:", err);
         });
       }
@@ -74,7 +93,8 @@ export const chaptersRouter = router({
 
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await ensureChapterOwner(ctx.user.id, input.id);
       await db.deleteChapter(input.id);
       return { success: true };
     }),

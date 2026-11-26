@@ -19,6 +19,7 @@ interface CoverResult {
 
 const DEFAULT_IMAGE_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_IMAGE_MODEL = "dall-e-3";
+const IMAGE_GEN_TIMEOUT_MS = 90_000;
 
 function normalizeOpenAICompatibleBaseUrl(baseUrl: string): string {
   const trimmedBaseUrl = baseUrl.replace(/\/+$/, "");
@@ -79,6 +80,7 @@ export async function generateNovelCover(
         quality: "standard",
         response_format: "url",
       }),
+      signal: AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS),
     });
 
     if (!response.ok) {

@@ -2,6 +2,7 @@ import type * as db from "../db/queries.js";
 import { builtInVisionChatCompletion, chatJson, parseJsonObject } from "./chat.js";
 import { googleCustomSearch, isWebSearchConfigured } from "./webSearch.js";
 import { getPaperAIContext } from "./rag.js";
+import { validatePublicHttpsUrl } from "./urlSecurity.js";
 
 export const PAPER_DATA_TYPE_LABEL_ZH: Record<db.PaperDataTypeValue, string> = {
   line_chart: "折线图",
@@ -73,6 +74,11 @@ function normalizeDataType(raw: unknown): db.PaperDataTypeValue {
 export async function classifyPaperFigure(
   figureUrl: string
 ): Promise<FigureClassification> {
+  const urlCheck = validatePublicHttpsUrl(figureUrl);
+  if (!urlCheck.valid) {
+    throw new Error(`Invalid figure URL: ${urlCheck.reason}`);
+  }
+
   const systemPrompt = `You are a senior data visualization analyst.
 Given a single figure image, classify the chart/data type and extract key properties.
 

@@ -1,4 +1,8 @@
 import OpenAI from "openai";
+import {
+  assertSafePublicHttpsBaseUrl,
+  safeFetchPublicHttps,
+} from "./urlSecurity.js";
 
 /**
  * Embedding Service
@@ -8,10 +12,17 @@ import OpenAI from "openai";
 
 // Default embedding model configuration
 const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
+const DEFAULT_EMBEDDING_BASE_URL = "https://api.openai.com/v1";
 const EMBEDDING_DIMENSIONS = 1536;
+const EMBEDDING_REQUEST_TIMEOUT_MS = 60_000;
 
 // Maximum tokens per request (text-embedding-3-small supports up to 8191 tokens)
 const MAX_TOKENS_PER_REQUEST = 8000;
+
+function normalizeEmbeddingBaseUrl(rawBaseUrl: string): string {
+  const trimmed = rawBaseUrl.trim().replace(/\/+$/, "");
+  return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
+}
 
 // Lazy initialization of OpenAI client
 let defaultClient: OpenAI | null = null;
@@ -19,7 +30,9 @@ let defaultClient: OpenAI | null = null;
 function getDefaultClient(): OpenAI {
   if (!defaultClient) {
     const apiKey = process.env.EMBEDDING_API_KEY;
-    const baseURL = process.env.EMBEDDING_BASE_URL || "https://api.openai.com/v1";
+    const rawBaseUrl =
+      process.env.EMBEDDING_BASE_URL || DEFAULT_EMBEDDING_BASE_URL;
+    const baseURL = normalizeEmbeddingBaseUrl(rawBaseUrl);
 
     if (!apiKey) {
       throw new Error(
@@ -30,6 +43,8 @@ function getDefaultClient(): OpenAI {
     defaultClient = new OpenAI({
       apiKey,
       baseURL,
+      timeout: EMBEDDING_REQUEST_TIMEOUT_MS,
+      fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
     });
   }
   return defaultClient;
@@ -38,10 +53,22 @@ function getDefaultClient(): OpenAI {
 /**
  * Create a custom OpenAI client with user-provided credentials
  */
-function createUserClient(apiKey: string, baseUrl?: string): OpenAI {
+async function createUserClient(
+  apiKey: string,
+  baseUrl?: string
+): Promise<OpenAI> {
+  const trimmedBaseUrl = baseUrl?.trim();
+  const baseURL = trimmedBaseUrl
+    ? normalizeEmbeddingBaseUrl(
+        await assertSafePublicHttpsBaseUrl(trimmedBaseUrl, "embeddingBaseUrl")
+      )
+    : DEFAULT_EMBEDDING_BASE_URL;
+
   return new OpenAI({
     apiKey,
-    baseURL: baseUrl || "https://api.openai.com/v1",
+    baseURL,
+    timeout: EMBEDDING_REQUEST_TIMEOUT_MS,
+    fetch: safeFetchPublicHttps,
   });
 }
 
@@ -81,7 +108,7 @@ export async function generateEmbedding(
   userModel?: string
 ): Promise<number[]> {
   const client = userApiKey
-    ? createUserClient(userApiKey, userBaseUrl)
+    ? await createUserClient(userApiKey, userBaseUrl)
     : getDefaultClient();
 
   const model = userModel || getEmbeddingModel();
@@ -118,7 +145,7 @@ export async function batchGenerateEmbeddings(
   }
 
   const client = userApiKey
-    ? createUserClient(userApiKey, userBaseUrl)
+    ? await createUserClient(userApiKey, userBaseUrl)
     : getDefaultClient();
 
   const model = userModel || getEmbeddingModel();

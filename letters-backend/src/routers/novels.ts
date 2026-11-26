@@ -2,6 +2,7 @@ import { z } from "zod";
 import { router, protectedProcedure } from "../trpc.js";
 import * as db from "../db/queries.js";
 import { generateNovelCover } from "../services/cover.js";
+import { ensureNovelOwner } from "./ownership.js";
 
 export const novelsRouter = router({
   list: protectedProcedure.query(({ ctx }) => {
@@ -41,7 +42,8 @@ export const novelsRouter = router({
 
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.id);
       await db.deleteNovel(input.id);
       return { success: true };
     }),
@@ -55,6 +57,8 @@ export const novelsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      await ensureNovelOwner(ctx.user.id, input.novelId);
+
       const { imageUrl } = await generateNovelCover({
         title: input.title,
         description: input.description,

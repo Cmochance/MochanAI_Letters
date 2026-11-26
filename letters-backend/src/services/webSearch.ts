@@ -9,6 +9,8 @@ export function isWebSearchConfigured(): boolean {
   return Boolean(process.env.GOOGLE_CSE_API_KEY && process.env.GOOGLE_CSE_CX);
 }
 
+const WEB_SEARCH_TIMEOUT_MS = 30_000;
+
 export async function googleCustomSearch(
   query: string,
   options?: {
@@ -34,6 +36,7 @@ export async function googleCustomSearch(
     headers: {
       "Content-Type": "application/json",
     },
+    signal: AbortSignal.timeout(WEB_SEARCH_TIMEOUT_MS),
   });
 
   if (!response.ok) {

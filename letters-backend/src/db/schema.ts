@@ -466,3 +466,15 @@ export const paperKbSyncItems = pgTable("paper_kb_sync_items", {
 
 export type PaperKbSyncItem = typeof paperKbSyncItems.$inferSelect;
 export type InsertPaperKbSyncItem = typeof paperKbSyncItems.$inferInsert;
+
+export const paperKbSyncLocks = pgTable("paper_kb_sync_locks", {
+  paperId: integer("paper_id")
+    .primaryKey()
+    .references(() => papers.id, { onDelete: "cascade" }),
+  lockToken: varchar("lock_token", { length: 64 }).notNull(),
+  lockedUntil: timestamp("locked_until").notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export type PaperKbSyncLock = typeof paperKbSyncLocks.$inferSelect;
+export type InsertPaperKbSyncLock = typeof paperKbSyncLocks.$inferInsert;

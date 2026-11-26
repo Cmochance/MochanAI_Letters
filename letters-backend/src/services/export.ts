@@ -58,6 +58,15 @@ export async function exportToMarkdown(novelId: number): Promise<string> {
   return content;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 /**
  * Export novel to ePub format
  */
@@ -69,10 +78,10 @@ export async function exportToEPub(novelId: number): Promise<Buffer> {
 
   const epubContent = chapters.map((chapter) => ({
     title: `第 ${chapter.chapterNumber} 章 ${chapter.title}`,
-    content: `<h1>第 ${chapter.chapterNumber} 章 ${chapter.title}</h1>
+    content: `<h1>第 ${chapter.chapterNumber} 章 ${escapeHtml(chapter.title)}</h1>
       ${chapter.content
         .split("\n")
-        .map((p) => `<p>${p}</p>`)
+        .map((p) => `<p>${escapeHtml(p)}</p>`)
         .join("")}`,
   }));
 
